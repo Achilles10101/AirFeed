@@ -6,6 +6,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 PY=${PYTHON:-python3}
+P=${PORT:-9000} # three UDP ports are used: P, P+50 and P+100
 tmp=$(mktemp -d)
 trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$tmp"' EXIT
 
@@ -17,15 +18,15 @@ ffmpeg -v error $enc -c:v libx265 -preset ultrafast -tune zerolatency -x265-para
 # run <name> <clip> <random loss 0..1> <blackout seconds> <every seconds>
 run() {
     ffmpeg -v error -y -i "$tmp/$2.ts" -f framemd5 "$tmp/ref.md5"
-    ./airfeed -md5 -port 9000 > "$tmp/out.md5" 2> "$tmp/out.log" & rx=$!
-    $PY lossy.py 9050 9000 "$3" "$4" "$5" & proxy=$!
+    ./airfeed -md5 -port $P > "$tmp/out.md5" 2> "$tmp/out.log" & rx=$!
+    $PY lossy.py $((P+50)) $P "$3" "$4" "$5" & proxy=$!
     sleep 0.5
     if ffmpeg -v quiet -protocols | grep -qw srt; then
-        ffmpeg -v error -re -i "$tmp/$2.ts" -c copy -f mpegts "srt://127.0.0.1:9050?pkt_size=1316"
+        ffmpeg -v error -re -i "$tmp/$2.ts" -c copy -f mpegts "srt://127.0.0.1:$((P+50))?pkt_size=1316"
     else # this ffmpeg has no SRT: send UDP and let srt-live-transmit carry it
-        srt-live-transmit -q udp://:9100 srt://127.0.0.1:9050 & tx=$!
+        srt-live-transmit -q udp://:$((P+100)) srt://127.0.0.1:$((P+50)) & tx=$!
         sleep 1
-        ffmpeg -v error -re -i "$tmp/$2.ts" -c copy -f mpegts "udp://127.0.0.1:9100?pkt_size=1316"
+        ffmpeg -v error -re -i "$tmp/$2.ts" -c copy -f mpegts "udp://127.0.0.1:$((P+100))?pkt_size=1316"
         sleep 1
         kill $tx
     fi
@@ -37,7 +38,7 @@ name, tmp, outages = sys.argv[1], sys.argv[2], sys.argv[3] != "0"
 ref = [l.split(",") for l in open(tmp + "/ref.md5") if l.strip() and not l.startswith("#")]
 good = {f[-1].strip() for f in ref}
 assert len(good) == len(ref), "reference frames are not unique"
-out = [l.split() for l in open(tmp + "/out.md5")]
+out = [l.split()[:2] for l in open(tmp + "/out.md5")]
 bad = sum(h not in good for _, h in out)
 gap = max((int(b[0]) - int(a[0]) for a, b in zip(out, out[1:])), default=0) / 90
 print(f"{name:14} {len(out):4} of {len(ref)} frames shown, {bad} damaged, longest gap {gap:.0f} ms |",

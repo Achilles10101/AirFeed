@@ -6,11 +6,22 @@
 // shown until the next keyframe. Meanwhile the last good frame is held for -hold ms, then
 // the screen goes black.
 //
-// usage: airfeed [-port 9000] [-latency 120] [-hold 500] [-display N] [-md5]
-//   -latency  SRT receive buffer in ms (the camera may ask for more; the larger one wins)
+// usage: airfeed [-port 9000] [-latency 0] [-reorder 60] [-maxlate 150] [-early 1] [-hold 500]
+//                [-display N] [-hz N] [-latch 1] [-dump file.ts] [-md5]
+//   -latency  0 = SRT's buffer switched off on this side, whatever the camera asks for;
+//             lost packets are waited for in the receiver's own reorder window instead.
+//             N > 0 = SRT's own buffer of N ms (the camera may ask for more; the larger wins)
+//   -reorder  with -latency 0: how long to wait for a resent packet before giving up, in ms
+//   -maxlate  a frame this many ms behind live that arrives in a catch-up burst is not shown
+//   -early    1 = finish a frame when its last packet arrives, 0 = when the next frame starts
+//   -hold     how long the last good frame stays on screen before black, in ms
 //   -display  1 = first display, 2 = second, ...; 0 = a window.
 //             Default: the second display if there is one, otherwise a window.
-//   -md5      no window; print "pts md5" for every frame that would be shown (see test.sh)
+//   -hz       exclusive full screen at this refresh rate; 0 = leave the display mode alone
+//   -latch    1 = pick up the newest frame as late as possible before each refresh
+//   -dump     write the stream exactly as received to this file
+//   -md5      no window; print "pts md5 time" for every frame that would be shown, time
+//             being the wall clock in microseconds (see test.sh)
 // Q or closing the window quits.
 
 #include <srt/srt.h> // first: on Windows it has to pull in winsock2.h before anything else
@@ -22,10 +33,21 @@
 #include <libavcodec/avcodec.h>
 #include <libavutil/md5.h>
 #include <libavutil/pixdesc.h>
+#include <libavutil/time.h>
 
 #define TS 188
 
 static int port = 9000, latency_ms = 120, hold_ms = 500, display = -1, md5_mode;
+static int reorder_ms = 60, maxlate_ms = 150, early = 1, hz, latch = 1;
+static const char *dump_path;
+
+// When a frame passed each stage, in SDL_GetTicksNS() time. Filled by the receive thread,
+// carried through the mailbox, read by the display loop for the status line.
+typedef struct {
+    Uint64 first;    // its first packet came out of SRT
+    Uint64 complete; // its last packet did
+    Uint64 decoded;  // the decoder returned it
+} Stamp;
 
 // Receive thread only.
 static SRTSOCKET conn = SRT_INVALID_SOCK;
@@ -48,6 +70,7 @@ static int n_passed, n_withheld, n_losses;
 // so a burst of late frames after a WiFi outage cannot add delay.
 static SDL_Mutex *lock;
 static AVFrame *latest;
+static Stamp latest_t;
 static int fresh;
 
 static void logf_(const char *fmt, ...) {
@@ -100,10 +123,10 @@ static void print_md5(const AVFrame *f) {
     av_free(m);
     printf("%lld ", (long long)f->pts);
     for (int i = 0; i < 16; i++) printf("%02x", d[i]);
-    printf("\n");
+    printf(" %lld\n", (long long)av_gettime());
 }
 
-static void show(AVFrame *f) {
+static void show(AVFrame *f, Stamp t) {
     // ponytail: 8 bit 4:2:0 only. 10 bit HEVC needs a conversion step (libswscale).
     if (f->format != AV_PIX_FMT_YUV420P && f->format != AV_PIX_FMT_YUVJ420P) {
         static int warned;
@@ -118,6 +141,7 @@ static void show(AVFrame *f) {
     SDL_LockMutex(lock);
     av_frame_unref(latest);
     av_frame_move_ref(latest, f);
+    latest_t = t;
     fresh = 1;
     SDL_UnlockMutex(lock);
 }
@@ -156,7 +180,7 @@ static void flush_au(void) {
             r = AVERROR_INVALIDDATA;
             break;
         }
-        show(frame);
+        show(frame, (Stamp){0}); // the receive side fills the stamp in
         av_frame_unref(frame);
     }
     if (r < 0 && r != AVERROR(EAGAIN)) desync();
@@ -289,16 +313,27 @@ static int receive(void *arg) {
     }
 }
 
+// Receive side of the once-a-second status line. Owned by the receive code.
+static void rx_status(char *buf, size_t n) {
+    snprintf(buf, n, "passed %d, withheld %d, losses %d", n_passed, n_withheld, n_losses);
+}
+
 // ---- display -----------------------------------------------------------------------
 
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
-        int *v = !strcmp(argv[i], "-port") ? &port : !strcmp(argv[i], "-latency") ? &latency_ms :
-                 !strcmp(argv[i], "-hold") ? &hold_ms : !strcmp(argv[i], "-display") ? &display : NULL;
+        static const struct { const char *name; int *v; } opts[] = {
+            {"-port", &port}, {"-latency", &latency_ms}, {"-reorder", &reorder_ms}, {"-maxlate", &maxlate_ms},
+            {"-early", &early}, {"-hold", &hold_ms}, {"-display", &display}, {"-hz", &hz}, {"-latch", &latch}};
+        int *v = NULL;
+        for (size_t k = 0; k < sizeof opts / sizeof *opts; k++)
+            if (!strcmp(argv[i], opts[k].name)) v = opts[k].v;
         if (v && i + 1 < argc) *v = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-dump") && i + 1 < argc) dump_path = argv[++i];
         else if (!strcmp(argv[i], "-md5")) md5_mode = 1;
         else {
-            logf_("usage: airfeed [-port 9000] [-latency 120] [-hold 500] [-display N] [-md5]");
+            logf_("usage: airfeed [-port 9000] [-latency 0] [-reorder 60] [-maxlate 150] [-early 1] [-hold 500]"
+                  " [-display N] [-hz N] [-latch 1] [-dump file.ts] [-md5]");
             return 2;
         }
     }
@@ -348,6 +383,7 @@ int main(int argc, char **argv) {
     lock = SDL_CreateMutex();
     latest = av_frame_alloc();
     AVFrame *f = av_frame_alloc();
+    Stamp ft = {0};
     SDL_CreateThread(receive, "receive", NULL);
 
     SDL_Texture *tex = NULL;
@@ -364,7 +400,10 @@ int main(int argc, char **argv) {
 
         SDL_LockMutex(lock);
         int got = fresh;
-        if (got) av_frame_move_ref(f, latest);
+        if (got) {
+            av_frame_move_ref(f, latest);
+            ft = latest_t;
+        }
         fresh = 0;
         SDL_UnlockMutex(lock);
 
@@ -405,10 +444,11 @@ int main(int argc, char **argv) {
 
         if (SDL_GetTicks() - last_stats >= 1000) {
             SRT_TRACEBSTATS s;
+            char rx[256];
+            rx_status(rx, sizeof rx);
             if (conn != SRT_INVALID_SOCK && srt_bstats(conn, &s, 0) != SRT_ERROR)
-                logf_("%s %3d shown/s | passed %d, withheld %d, losses %d | SRT: rtt %.0f ms, lost on WiFi %d, not recovered %d, buffer %d ms",
-                      on_air ? "LIVE " : "BLACK", shown, n_passed, n_withheld, n_losses, s.msRTT, s.pktRcvLossTotal,
-                      s.pktRcvDropTotal, s.msRcvBuf);
+                logf_("%s %3d shown/s | %s | SRT: rtt %.0f ms, lost on WiFi %d, not recovered %d, buffer %d ms",
+                      on_air ? "LIVE " : "BLACK", shown, rx, s.msRTT, s.pktRcvLossTotal, s.pktRcvDropTotal, s.msRcvBuf);
             shown = 0;
             last_stats = SDL_GetTicks();
         }
