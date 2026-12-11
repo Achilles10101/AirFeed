@@ -1,12 +1,38 @@
 # Plan: get lens-to-ATEM latency inside the budget
 
-Written 2026-12-11, revised the same day after your answers: the ATEM runs 1080p24, there is no Apple developer account, Blackmagic Camera's camera control is what you want, and the 800 ms was judged by eye. This is a proposal waiting for a decision. Nothing in it has been built.
+Written 2026-12-11, revised twice the same day after your answers: the ATEM runs 1080p24, there is no Apple developer account, the 800 ms was judged by eye, and manual camera control is not required. This is a proposal waiting for a decision. Nothing in it has been built.
 
-## Revised route: keep Blackmagic Camera, change only the receiver
+## Second revision: camera control is no longer required
+
+You said an app with the right latency settings is enough, even without manual camera control. That opens Larix Broadcaster and a second look at Moblin, next to Blackmagic Camera.
+
+One caution about "latency settings". The setting these apps expose is the SRT buffer. The receiver can probably ignore that buffer for any app (see below). What differs between apps is the delay hidden inside them, which no app documents. So the app has to be chosen by measuring, not by its settings page.
+
+### The three candidates
+
+| App | What speaks for it | What speaks against it | Cost |
+|---|---|---|---|
+| Larix Broadcaster | SRT buffer settable, video only mode, fixed frame rate, uses libsrt | Its maker says it holds about 16 frames to line up sound and picture (about 250 ms at 30 fps); not stated whether video only mode skips that. 24 fps not confirmed | Free for 30 minutes, 30 more with an overlay, then the stream stops. Premium 9.99 dollars a month or 119 a year |
+| Moblin | Free, open source, SRT buffer settable, 24 fps | A report on its tracker (issue 414, closed without a fix) describes delay growing on the phone during long streams until the app is restarted, which fits "inconsistent". Its own SRT code is the default; adaptive bitrate is on by default | Free |
+| Blackmagic Camera | Already works with the receiver, clean stream in the first capture | Nothing to tune; delay inside the app unknown | Free |
+
+Also looked at and set aside: Stream to Studio (free, but offers 120, 60, 50, 30 and 25 fps, not 24, and documents no buffer setting), SRT Toolkit Pro (12.99 dollars, documents no buffer setting), and the NDI and webcam apps (not SRT, so the safety gate cannot work; forum reports of 0.25 to 1 s over WiFi).
+
+### Bake-off, about 30 minutes, no code
+
+Same receiver (`airfeed.exe -latency 20`), same clock, one app after the other. Exact steps are in the README under "Compare latency".
+
+1. Blackmagic Camera, stabilisation and LUT off.
+2. Larix, mode video only, SRT latency 20, stabilisation off if it has the setting.
+3. Moblin, SRT latency 20, adaptive bitrate off, SRT implementation "Official" if the app shows that choice.
+
+For each: the `SRT buffer N ms` line and three clock photos. Then leave the winner running for 30 minutes and take three more photos, to catch delay that grows.
+
+The receiver changes below help whichever app wins, so the order after the bake-off stays: receiver work, then soak tests.
+
+## First revision: keep the existing app, change only the receiver
 
 The budget at 1080p24 is 8 frames, 333 ms.
-
-No existing iPhone app was found that has both Blackmagic-level camera control and a stream that can be tuned for delay (survey below). So the cheapest route is to keep Blackmagic Camera and remove every delay that sits on our side of the link, then measure what the app itself adds. Writing our own app stays the last resort.
 
 ### What the XML preset can and cannot do
 
@@ -25,26 +51,11 @@ What stays out of reach is the delay inside the app. Larix's maker says its app 
 
 | Step | What | Who |
 |---|---|---|
-| A1 | Start the receiver as `airfeed.exe -latency 20` and read `camera connected, SRT buffer N ms`. 20 means the app asks for nothing. | you, 2 min |
-| A2 | In Blackmagic Camera switch stabilisation off and any LUT off, then take the clock photos described in the README. This replaces the estimate by eye. | you, 15 min |
-| A3 | If the app offers 48 or 60 fps, repeat the photos at that rate. If the delay drops, the app's delay is counted in frames. | you, 5 min |
+| A | The bake-off above. In each app, if it offers 48 or 60 fps, one extra photo at that rate: if the delay drops, the app's delay is counted in frames. | you, 30 min |
 | B | Receiver: buffer off with a reorder window (if N is above 20), frame finished without waiting, sound-ahead-of-picture and stage times in the status line, then the display path. All checked by `test.sh`. | me |
 | C | Decide from the numbers. Under 333 ms: done, go on to soak tests. Over, and the excess is inside the app: delay the sound, or write our own app. | you |
 
 A free Apple ID is enough to try our own app on your phone, but as far as I recall the app then has to be reinstalled from Xcode every 7 days, which is a poor fit for live use. The paid account is 99 dollars a year.
-
-### Existing apps checked
-
-| App | Camera control | Stream tuning | Verdict |
-|---|---|---|---|
-| Blackmagic Camera | full manual | bitrate only | keep, fix the receiver around it |
-| Larix Broadcaster | zoom, focus lock, fixed frame rate; store listing adds exposure lock, white balance lock and colour temperature. No manual ISO, shutter or focus found | SRT latency, video only mode | benchmark only |
-| Moblin | ISO, white balance, focus, exposure bias | SRT latency, many options | you found it inconsistent. Adaptive bitrate is on by default, which may be why |
-| NDI HX Camera, NDICam | auto with exposure compensation | none | not SRT, so no safety gate; reviews report fluctuating latency |
-| SRT Toolkit Pro, Stream to Studio, SmartPTZ | no manual ISO or shutter documented | little documented | no reason to prefer over Blackmagic Camera |
-| iRTSP | manual ISO and shutter | RTSP, not SRT | would need a new receiver input, unknown latency |
-
-None of these was installed or run; the table is from their store pages, sites and source.
 
 The sections below are the first version of the plan. They now describe the fallback: our own app and the receiver changes that go with it.
 

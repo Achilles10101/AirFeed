@@ -79,20 +79,19 @@ Verified by an automated check on a GitHub Windows machine with a synthetic stre
 
 Options, from a command prompt: `airfeed.exe -port 9000 -latency 120 -hold 500 -display 2`. `-latency` is the SRT buffer in ms, `-hold` is how long the last good frame stays before black, `-display 0` gives a window instead of full screen.
 
-### Compare latency: Larix Broadcaster against Blackmagic Camera
+### Compare latency: Blackmagic Camera, Larix Broadcaster and Moblin
 
-Same receiver, same clock, one app after the other. Larix's menu names below are from memory of the app and Softvelum's pages and may differ slightly. The free version streams 30 minutes, then 30 more with an overlay, then stops; HEVC needs the paid version.
+Same receiver, same clock, one app after the other. This picks the app by measurement. The menu names for Larix and Moblin below are from memory of the apps and their pages and may differ. The free Larix streams 30 minutes, then 30 more with an overlay, then stops.
 
-1. On the laptop open `experiments\clock.html` (from the unzipped repository) in a browser on the main screen. Start `airfeed.exe`; note the laptop address the test rig printed.
-2. Install Larix Broadcaster from the App Store and allow camera, microphone and local network access.
-3. Gear icon, Connections, New connection: Name `AirFeed`, URL `srt://<laptop address>:9000`, Mode `Video only`, SRT sender mode `Caller` (also called Push), latency `120`, everything else empty. Save, and tick the connection so it is the active one.
-4. Gear icon, Video: back camera, 1920 x 1080, the same frame rate as the Blackmagic run, bitrate 8000 kbps, keyframe every 1 s, H.264, adaptive bitrate off.
-5. Press the record button. The receiver console prints `camera connected, SRT buffer N ms`. Note N.
-6. Point the iPhone at the clock so the second display shows the filmed clock. Press Win+PrtScn three times a few seconds apart (it captures both displays into Pictures\Screenshots). Latency is the clock on the main screen minus the filmed clock on the second display.
-7. Stop Larix. Start the stream in Blackmagic Camera and repeat steps 5 and 6.
-8. Optional, to see how low Larix goes: stop the receiver, start it as `airfeed.exe -latency 60`, set latency 60 in the Larix connection and repeat.
+1. On the laptop open `experiments\clock.html` (from the unzipped repository) in a browser on the main screen. From a command prompt start the receiver as `airfeed.exe -latency 20`. Note the laptop address the test rig printed.
+2. **Blackmagic Camera.** Switch stabilisation off and any LUT off. Start the stream. The receiver console prints `camera connected, SRT buffer N ms`. Note N: 20 means the app asks for no buffer of its own.
+3. Point the iPhone at the clock so the second display shows the filmed clock. Press Win+PrtScn three times a few seconds apart (it captures both displays into Pictures\Screenshots). Latency is the clock on the main screen minus the filmed clock on the second display. Stop the stream.
+4. **Larix Broadcaster.** Install it and allow camera, microphone and local network access. Gear icon, Connections, New connection: Name `AirFeed`, URL `srt://<laptop address>:9000`, Mode `Video only`, SRT sender mode `Caller` (also called Push), latency `20`, everything else empty. Save and tick the connection. Gear icon, Video: back camera, 1920 x 1080, 24 fps if offered (note what you chose), bitrate 8000 kbps, keyframe every 1 s, H.264, adaptive bitrate off, stabilisation off if there is such a setting. Press the record button and repeat steps 2 and 3 (note N, three screenshots).
+5. **Moblin.** In the stream's settings: URL `srt://<laptop address>:9000`, SRT latency `20`, adaptive bitrate off, SRT implementation `Official` if the app shows that choice, 1920 x 1080, 24 fps, H.264, 8 Mbit/s. Go live and repeat steps 2 and 3.
+6. Leave the best of the three streaming for 30 minutes and take three more screenshots, to catch delay that grows over time.
+7. Optional, in each app: if it offers 48 or 60 fps, one more screenshot at that rate.
 
-Send back the screenshots and the two `SRT buffer` numbers. None of this has been run; the clock page was only used on the Mac.
+Send back the screenshots and the `SRT buffer` number for each app. None of this has been run; the clock page was only used on the Mac.
 
 ### Build and check it yourself
 
