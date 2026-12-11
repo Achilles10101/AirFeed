@@ -25,7 +25,11 @@
 // Q or closing the window quits.
 
 #include <srt/srt.h> // first: on Windows it has to pull in winsock2.h before anything else
-#ifndef _WIN32
+#ifdef _WIN32
+#define COBJMACROS
+#include <windows.h> // SetPriorityClass
+#include <dxgi.h>    // IDXGIOutput_WaitForVBlank
+#else
 #include <arpa/inet.h>
 #endif
 #include <SDL3/SDL.h>
@@ -319,6 +323,174 @@ static void rx_status(char *buf, size_t n) {
 }
 
 // ---- display -----------------------------------------------------------------------
+//
+// The loop presents once per refresh. With -latch 1 it sleeps after each present until
+// shortly before the next refresh and only then takes the newest frame, so a frame waits
+// for the screen for about the margin instead of one to two refreshes. The first second
+// (and again after trouble) presents back to back as with -latch 0, to measure the
+// refresh period and whether present waits for vsync. After that the next refresh comes
+// from, in order: the vblank thread (Windows), a present that waited for vsync, or the
+// loop's own clock. The margin covers upload and render time and grows when a present
+// misses its refresh. If presents keep missing at the largest margin, latching is turned
+// off and the loop runs as with -latch 0.
+//
+// Read from SDL 3.2 (src/render/direct3d11/SDL_render_d3d11.c), not measured: SDL already
+// sets the DXGI maximum frame latency to 1, uses a flip model swap chain with two buffers
+// and presents with sync interval 1. Back to back, present then waits while one frame is
+// queued, so a frame taken right after present returns goes up two refreshes later. Its
+// exclusive full screen is a display mode change (ChangeDisplaySettingsEx), not DXGI's
+// exclusive mode.
+
+// Average and worst case of one stage over the last second.
+typedef struct {
+    double sum, max;
+    int n;
+} Acc;
+
+static void acc_add(Acc *a, Uint64 ns) {
+    double ms = ns / 1e6;
+    a->sum += ms;
+    if (ms > a->max) a->max = ms;
+    a->n++;
+}
+
+static const char *acc_str(char *buf, size_t n, const Acc *a) {
+    if (!a->n) snprintf(buf, n, "n/a");
+    else snprintf(buf, n, "%.1f/%.1f", a->sum / a->n, a->max);
+    return buf;
+}
+
+// Time between refreshes from the display mode, 0 if the display does not say.
+static Uint64 mode_period(SDL_Window *win) {
+    const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
+    if (m && m->refresh_rate_numerator > 0 && m->refresh_rate_denominator > 0)
+        return SDL_NS_PER_SECOND * (Uint64)m->refresh_rate_denominator / (Uint64)m->refresh_rate_numerator;
+    if (m && m->refresh_rate > 0) return (Uint64)(SDL_NS_PER_SECOND / m->refresh_rate);
+    return 0;
+}
+
+static void log_mode(SDL_Window *win, const char *how) {
+    const SDL_DisplayMode *m = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
+    if (!m) logf_("display mode: unknown (%s)", how);
+    else if (m->refresh_rate > 0) logf_("display mode: %d x %d at %.3f Hz (%s)", m->w, m->h, m->refresh_rate, how);
+    else logf_("display mode: %d x %d, refresh rate unknown (%s)", m->w, m->h, how);
+}
+
+// -hz: switch the display to a mode with that refresh rate, 1920 x 1080 or else the
+// display's own size. Returns 0 and leaves the mode alone if there is none.
+// ponytail: whole numbers only, so 23.976 and 24 Hz cannot be told apart if a display
+// offers both; the closest to the whole number wins.
+static int set_hz(SDL_Window *win, SDL_DisplayID id) {
+    const SDL_DisplayMode *desk = SDL_GetDesktopDisplayMode(id);
+    int sizes[2][2] = {{1920, 1080}, {desk ? desk->w : 1920, desk ? desk->h : 1080}};
+    for (int k = 0; k < 2; k++) {
+        SDL_DisplayMode m;
+        if (!SDL_GetClosestFullscreenDisplayMode(id, sizes[k][0], sizes[k][1], (float)hz, false, &m)) continue;
+        if (m.w != sizes[k][0] || m.h != sizes[k][1] || SDL_fabsf(m.refresh_rate - hz) > 0.6f) continue;
+        if (!SDL_SetWindowFullscreenMode(win, &m) || !SDL_SetWindowFullscreen(win, true)) {
+            logf_("cannot switch to %d x %d at %.3f Hz: %s", m.w, m.h, m.refresh_rate, SDL_GetError());
+            SDL_SetWindowFullscreenMode(win, NULL);
+            return 0;
+        }
+        SDL_SyncWindow(win);
+        return 1;
+    }
+    int n = 0;
+    SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(id, &n);
+    logf_("no %d Hz mode on this display, keeping its mode. It offers:%s", hz, n ? "" : " no list");
+    for (int i = 0; i < n; i++) logf_("  %d x %d at %.3f Hz", modes[i]->w, modes[i]->h, modes[i]->refresh_rate);
+    SDL_free(modes);
+    return 0;
+}
+
+static Uint64 median(Uint64 *v, int n) {
+    for (int i = 1; i < n; i++)
+        for (int j = i; j > 0 && v[j - 1] > v[j]; j--) {
+            Uint64 t = v[j];
+            v[j] = v[j - 1];
+            v[j - 1] = t;
+        }
+    return n ? v[n / 2] : 0;
+}
+
+#ifdef _WIN32
+// Windows: a thread that wakes on every vblank of the output the window is on. With SDL's
+// frame latency of 1 and late latching nothing is queued when present is called, so
+// present probably returns at once and says nothing about where the refresh is (read from
+// DXGI's queueing rules, not measured). The loop never waits on this thread: if it stalls
+// its time goes stale and the loop falls back to present and its own clock.
+static SDL_Mutex *vbl_lock;
+static Uint64 vbl_t; // when the last vblank was seen, 0 = never
+
+static int vblank_thread(void *arg) {
+    IDXGIOutput *out = arg;
+    Uint64 prev = 0;
+    int fast = 0;
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_TIME_CRITICAL);
+    for (;;) {
+        HRESULT hr = IDXGIOutput_WaitForVBlank(out);
+        Uint64 t = SDL_GetTicksNS();
+        if (FAILED(hr)) {
+            logf_("vblank: WaitForVBlank failed (0x%08lx), timing by present and the clock", (unsigned long)hr);
+            break;
+        }
+        // Over 500 vblanks a second means it does not wait, and this loop would spin.
+        fast = t - prev < 2000000 ? fast + 1 : 0;
+        if (fast > 10) {
+            logf_("vblank: WaitForVBlank does not wait, timing by present and the clock");
+            break;
+        }
+        prev = t;
+        SDL_LockMutex(vbl_lock);
+        vbl_t = t;
+        SDL_UnlockMutex(vbl_lock);
+    }
+    SDL_LockMutex(vbl_lock);
+    vbl_t = 0;
+    SDL_UnlockMutex(vbl_lock);
+    IDXGIOutput_Release(out);
+    return 0;
+}
+
+// ponytail: the output is found once; moving the window to another display later keeps
+// following the first one's vblank (only the latch timing suffers, not the picture).
+static void vblank_start(SDL_Renderer *ren) {
+    IDXGISwapChain *sc = SDL_GetPointerProperty(SDL_GetRendererProperties(ren), SDL_PROP_RENDERER_D3D11_SWAPCHAIN_POINTER, NULL);
+    IDXGIOutput *out = NULL;
+    if (!sc) return; // not the D3D11 renderer
+    HRESULT hr = IDXGISwapChain_GetContainingOutput(sc, &out);
+    if (FAILED(hr)) {
+        logf_("vblank: no output found for the window (0x%08lx), timing by present and the clock", (unsigned long)hr);
+        return;
+    }
+    vbl_lock = SDL_CreateMutex();
+    if (!SDL_CreateThread(vblank_thread, "vblank", out)) IDXGIOutput_Release(out);
+    else logf_("vblank: following the output's refresh");
+}
+#endif
+
+// When the last vblank was seen, 0 if not known.
+static Uint64 last_vblank(void) {
+    Uint64 t = 0;
+#ifdef _WIN32
+    if (vbl_lock) {
+        SDL_LockMutex(vbl_lock);
+        t = vbl_t;
+        SDL_UnlockMutex(vbl_lock);
+    }
+#endif
+    return t;
+}
+
+// OBS may share the laptop: ask Windows to run this process and the display loop first.
+static void raise_priority(void) {
+#ifdef _WIN32
+    if (!SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS))
+        logf_("could not raise the process priority (error %lu)", (unsigned long)GetLastError());
+#endif
+    if (!SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH))
+        logf_("could not raise the display thread priority: %s", SDL_GetError());
+}
 
 int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
@@ -340,6 +512,10 @@ int main(int argc, char **argv) {
     srt_startup();
     if (md5_mode) return receive(NULL);
 
+    // SDL minimises an exclusive full screen window when it loses focus unless told not
+    // to (SDL_video.c, SDL_ShouldMinimizeOnFocusLoss; the header's "default 0" is wrong for
+    // exclusive mode). A click on the laptop's own screen must not take the output away.
+    SDL_SetHint(SDL_HINT_VIDEO_MINIMIZE_ON_FOCUS_LOSS, "0");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         logf_("SDL: %s", SDL_GetError());
         return 1;
@@ -379,6 +555,21 @@ int main(int argc, char **argv) {
     SDL_RaiseWindow(win);
     if (display) logf_("output: full screen on display %d, renderer %s%s", display, SDL_GetRendererName(ren), vsync ? "" : ", NO VSYNC");
     else logf_("output: a window on this screen, renderer %s%s", SDL_GetRendererName(ren), vsync ? "" : ", NO VSYNC");
+    int exclusive = 0;
+    if (hz && !display) logf_("-hz needs a display, ignored for a window");
+    else if (hz) exclusive = set_hz(win, ids[display - 1]);
+    log_mode(win, exclusive ? "exclusive full screen" : display ? "the display's own mode" : "window");
+    SDL_free(ids);
+
+    // The refresh period: measured in the first second (see cal below), the display mode's
+    // rate until then and if presents turn out not to wait for vsync.
+    Uint64 per_mode = mode_period(win), per = per_mode ? SDL_min(SDL_max(per_mode, 4000000), 51000000) : SDL_NS_PER_SECOND / 60;
+    char mode_str[32] = "nothing";
+    if (per_mode) snprintf(mode_str, sizeof mode_str, "%.2f ms", per_mode / 1e6);
+#ifdef _WIN32
+    if (latch) vblank_start(ren);
+#endif
+    raise_priority();
 
     lock = SDL_CreateMutex();
     latest = av_frame_alloc();
@@ -390,13 +581,38 @@ int main(int argc, char **argv) {
     int tw = 0, th = 0, shown = 0;
     SDL_Colorspace tcs = 0;
     Uint64 last_frame = 0, last_stats = SDL_GetTicks();
+
+    int latch_on = latch;
+    int cal = 1;                // this second presents back to back to measure the refresh
+    int quiet = 0;              // seconds before trouble may start another measurement
+    int vsync_ok = 0;           // the last measurement found presents waiting for vsync
+    Uint64 next = 0;            // when the next refresh is expected, 0 = not known yet
+    Uint64 prev_ret = 0;        // when the previous present returned, while measuring
+    Uint64 margin = 4000000;    // latch this long before the next refresh
+    Uint64 extra = 0;           // margin added after misses
+    Uint64 work_max = 0, work_max_prev = 0; // worst upload+render time, this and the last second with frames
+    int missed = 0, n_iv = 0;
+    Uint64 iv[512], bk[512];    // present-to-present and blocked times, while measuring
+    int n_how[3] = {0};         // presents timed by vblank, by vsync, by the clock
+    Acc a_asm = {0}, a_dec = {0}, a_wait = {0}, a_show = {0}, a_total = {0}, a_block = {0};
     for (;;) {
         SDL_Event e;
         while (SDL_PollEvent(&e))
             if (e.type == SDL_EVENT_QUIT || (e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_Q)) {
                 SDL_Quit();
-                exit(0); // ponytail: the receive thread is not shut down, the process just ends
+                // _Exit, not exit: libsrt's static destructor joins its own threads and
+                // never returns while the receive thread sits in srt_accept (seen on Linux).
+                // ponytail: the receive thread is not shut down, the process just ends
+                fflush(NULL);
+                _Exit(0);
             }
+
+        int latching = latch_on && !cal && next;
+        if (latching) {
+            Uint64 now = SDL_GetTicksNS();
+            if (next - margin > now) SDL_DelayPrecise(next - margin - now);
+        }
+        Uint64 t_latch = SDL_GetTicksNS();
 
         SDL_LockMutex(lock);
         int got = fresh;
@@ -407,6 +623,7 @@ int main(int argc, char **argv) {
         fresh = 0;
         SDL_UnlockMutex(lock);
 
+        int uploaded = 0;
         if (got) {
             int full = f->color_range == AVCOL_RANGE_JPEG || f->format == AV_PIX_FMT_YUVJ420P;
             int bt601 = f->colorspace == AVCOL_SPC_BT470BG || f->colorspace == AVCOL_SPC_SMPTE170M ||
@@ -430,6 +647,7 @@ int main(int argc, char **argv) {
                                             f->data[2], f->linesize[2])) {
                 last_frame = SDL_GetTicks();
                 shown++;
+                uploaded = 1;
             }
             av_frame_unref(f);
         }
@@ -439,18 +657,115 @@ int main(int argc, char **argv) {
         SDL_RenderClear(ren);
         int on_air = tex && last_frame && SDL_GetTicks() - last_frame <= (Uint64)hold_ms;
         if (on_air) SDL_RenderTexture(ren, tex, NULL, NULL);
+        Uint64 t_call = SDL_GetTicksNS();
         SDL_RenderPresent(ren);
-        if (!vsync) SDL_Delay(2);
+        Uint64 t_ret = SDL_GetTicksNS();
+        if (!vsync && !latching) SDL_Delay(2);
+
+        // Where the refresh this frame goes up at is (anchor); the next frame aims at the
+        // one after it. A present that missed the refresh it aimed at counts as missed.
+        Uint64 anchor = t_ret, vb = last_vblank();
+        if (cal) {
+            if (prev_ret && n_iv < (int)(sizeof iv / sizeof *iv)) {
+                iv[n_iv] = t_ret - prev_ret;
+                bk[n_iv++] = t_ret - t_call;
+            }
+            prev_ret = t_ret;
+        } else if (vb && t_ret < vb + 2 * per) {
+            // Windows: the first vblank at or after the present.
+            anchor = vb >= t_ret ? vb : vb + (t_ret - vb + per - 1) / per * per;
+            if (latching && t_ret > next) missed++;
+            n_how[0]++;
+        } else if (next && vsync_ok && t_ret + per / 2 > next && t_ret - t_call > 1000000) {
+            // Present blocked and returned near the expected refresh or later: it waited
+            // for vsync, and the refresh is when it returned, early or late. That also
+            // pulls the loop's clock back into step after a late wake-up.
+            if (latching && (t_call > next || t_ret > next + per / 2)) missed++;
+            n_how[1]++;
+        } else if (next) {
+            // Present did not wait (no vsync, nothing queued, or a hidden window): the loop
+            // keeps its own clock. ponytail: this clock drifts against the real refresh,
+            // so a frame then waits anywhere up to a period for it.
+            if (latching && t_ret > next) missed++;
+            anchor = SDL_max(next, t_ret);
+            n_how[2]++;
+        }
+        next = anchor + per;
+
+        acc_add(&a_block, t_ret - t_call);
+        if (uploaded) {
+            // Only frames count as work: a black screen costs nothing and would shrink
+            // the margin just before the picture comes back.
+            if (t_call - t_latch > work_max) work_max = t_call - t_latch;
+            acc_add(&a_show, t_ret - t_latch);
+            if (ft.first && ft.complete >= ft.first) acc_add(&a_asm, ft.complete - ft.first);
+            if (ft.complete && ft.decoded >= ft.complete) acc_add(&a_dec, ft.decoded - ft.complete);
+            if (ft.decoded && t_latch >= ft.decoded) acc_add(&a_wait, t_latch - ft.decoded);
+            if (ft.first && t_ret >= ft.first) acc_add(&a_total, t_ret - ft.first);
+        }
 
         if (SDL_GetTicks() - last_stats >= 1000) {
+            int was_cal = cal;
+            if (cal) {
+                // A second of back-to-back presents. If present waits for vsync, each returns
+                // one refresh after the last and spends most of that time blocked. The median
+                // keeps a few slow frames from counting.
+                Uint64 m = median(iv, n_iv), mb = median(bk, n_iv);
+                vsync_ok = n_iv >= 8 && m >= 4000000 && m <= 51000000 && mb > m / 2;
+                if (vsync_ok) {
+                    per = m;
+                    logf_("refresh measured: %.2f ms (%.3f Hz), display mode says %s", m / 1e6, 1e9 / m, mode_str);
+                } else {
+                    per = per_mode ? SDL_min(SDL_max(per_mode, 4000000), 51000000) : SDL_NS_PER_SECOND / 60;
+                    logf_("present does not wait for vsync (%.2f ms apart, %.2f ms blocked); timing by the clock at %.2f ms",
+                          m / 1e6, mb / 1e6, per / 1e6);
+                }
+                cal = 0;
+                quiet = 10;
+            } else if (latch_on) {
+                // The margin: twice the worst upload+render time of the last two seconds with
+                // frames, plus 2 ms, plus 2 ms for every miss (fading by 0.5 ms a second), at
+                // least 3 ms and at most half a period. Misses at the largest margin first
+                // start a new measurement of the refresh, and if they come back within 10 s
+                // turn latching off for good.
+                extra = missed ? SDL_min(extra + missed * 2000000ull, per) : extra > 500000 ? extra - 500000 : 0;
+                Uint64 want = 2 * SDL_max(work_max, work_max_prev) + 2000000 + extra, cap = per / 2;
+                if (missed > 2 && margin >= cap && !quiet) {
+                    cal = 1;
+                    logf_("%d presents missed their refresh at a %.1f ms margin, measuring the refresh again", missed,
+                          margin / 1e6);
+                } else if (missed > 2 && margin >= cap) {
+                    latch_on = 0;
+                    logf_("late latch off: %d presents missed their refresh at a %.1f ms margin", missed, margin / 1e6);
+                } else if (!vsync_ok && !quiet && a_block.n && a_block.sum / a_block.n > per / 4e6) {
+                    cal = 1;
+                    logf_("present now waits, measuring the refresh again");
+                }
+                margin = SDL_min(SDL_max(want, 3000000), cap);
+                if (quiet) quiet--;
+            }
             SRT_TRACEBSTATS s;
-            char rx[256];
+            char rx[256], b[7][32], lt[64];
             rx_status(rx, sizeof rx);
+            if (latch_on) snprintf(lt, sizeof lt, "margin %.1f, missed %d", margin / 1e6, missed);
+            else snprintf(lt, sizeof lt, "off");
+            if (was_cal) snprintf(b[6], 32, "measuring");
+            else snprintf(b[6], 32, "vblank/vsync/clock %d/%d/%d", n_how[0], n_how[1], n_how[2]);
             if (conn != SRT_INVALID_SOCK && srt_bstats(conn, &s, 0) != SRT_ERROR)
-                logf_("%s %3d shown/s | %s | SRT: rtt %.0f ms, lost on WiFi %d, not recovered %d, buffer %d ms",
-                      on_air ? "LIVE " : "BLACK", shown, rx, s.msRTT, s.pktRcvLossTotal, s.pktRcvDropTotal, s.msRcvBuf);
+                logf_("%s %3d shown/s | %s | SRT: rtt %.0f ms, lost on WiFi %d, not recovered %d, buffer %d ms"
+                      " | ms avg/max: assemble %s, decode %s, wait %s, show %s, total %s"
+                      " | refresh %.2f ms by %s, present blocked %s, latch %s",
+                      on_air ? "LIVE " : "BLACK", shown, rx, s.msRTT, s.pktRcvLossTotal, s.pktRcvDropTotal, s.msRcvBuf,
+                      acc_str(b[0], 32, &a_asm), acc_str(b[1], 32, &a_dec), acc_str(b[2], 32, &a_wait),
+                      acc_str(b[3], 32, &a_show), acc_str(b[4], 32, &a_total), per / 1e6, b[6],
+                      acc_str(b[5], 32, &a_block), lt);
             shown = 0;
             last_stats = SDL_GetTicks();
+            if (work_max) work_max_prev = work_max; // a second without frames keeps the last
+            work_max = 0;
+            missed = n_iv = n_how[0] = n_how[1] = n_how[2] = 0;
+            prev_ret = 0;
+            a_asm = a_dec = a_wait = a_show = a_total = a_block = (Acc){0};
         }
     }
 }
