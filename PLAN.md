@@ -1,10 +1,56 @@
 # Plan: get lens-to-ATEM latency inside the budget
 
-Written 2026-12-11. This is a proposal waiting for a decision. Nothing in it has been built.
+Written 2026-12-11, revised the same day after your answers: the ATEM runs 1080p24, there is no Apple developer account, Blackmagic Camera's camera control is what you want, and the 800 ms was judged by eye. This is a proposal waiting for a decision. Nothing in it has been built.
+
+## Revised route: keep Blackmagic Camera, change only the receiver
+
+The budget at 1080p24 is 8 frames, 333 ms.
+
+No existing iPhone app was found that has both Blackmagic-level camera control and a stream that can be tuned for delay (survey below). So the cheapest route is to keep Blackmagic Camera and remove every delay that sits on our side of the link, then measure what the app itself adds. Writing our own app stays the last resort.
+
+### What the XML preset can and cannot do
+
+Blackmagic's document (read in full this time) defines only: service name, key, server name and URL, an SRT stream id, and per profile the resolution, fps, codec, video bitrate and audio bitrate (128 kbit/s only). It has no latency setting, no keyframe interval and no low-latency element. The `<low-latency/>` and `<keyframe-interval>` lines in our file came from a blog; the first capture already showed the app ignoring the keyframe interval. So the preset cannot fix the delay. The one untested idea is a `?latency=20` suffix on the URL, which nothing documents.
+
+### What the receiver can do by itself
+
+- **SRT buffer.** If the app asks for no buffer, the 120 ms comes from our own default and `-latency 20` removes 100 ms today. If the app asks for a long buffer, the receiver can still switch its side of the buffer off: in a test here, a sender asking for 500 ms was delivered with a 14 ms median delay. Packets then arrive out of order after a loss, so the receiver needs a short reorder window of its own. Tested on one machine with libsrt as the sender, not with the app.
+- **Waiting for the next frame.** 42 ms at 24 fps. Can go if the app's stream marks where a frame ends, which a direct capture of its stream will show.
+- **Display path.** Unmeasured.
+- **Seeing inside the app.** The app sends sound with the picture. The receiver can print how far the sound runs ahead of the picture on arrival, which gives a floor for the app's own picture delay without any clock photo.
+
+What stays out of reach is the delay inside the app. Larix's maker says its app holds about 16 frames to line up sound and picture, about 250 ms at 30 fps. If Blackmagic Camera does something similar, at 24 fps that alone could be most of what you saw, and no receiver change would bring it under 333 ms. That is a guess until measured.
+
+### Order of work
+
+| Step | What | Who |
+|---|---|---|
+| A1 | Start the receiver as `airfeed.exe -latency 20` and read `camera connected, SRT buffer N ms`. 20 means the app asks for nothing. | you, 2 min |
+| A2 | In Blackmagic Camera switch stabilisation off and any LUT off, then take the clock photos described in the README. This replaces the estimate by eye. | you, 15 min |
+| A3 | If the app offers 48 or 60 fps, repeat the photos at that rate. If the delay drops, the app's delay is counted in frames. | you, 5 min |
+| B | Receiver: buffer off with a reorder window (if N is above 20), frame finished without waiting, sound-ahead-of-picture and stage times in the status line, then the display path. All checked by `test.sh`. | me |
+| C | Decide from the numbers. Under 333 ms: done, go on to soak tests. Over, and the excess is inside the app: delay the sound, or write our own app. | you |
+
+A free Apple ID is enough to try our own app on your phone, but as far as I recall the app then has to be reinstalled from Xcode every 7 days, which is a poor fit for live use. The paid account is 99 dollars a year.
+
+### Existing apps checked
+
+| App | Camera control | Stream tuning | Verdict |
+|---|---|---|---|
+| Blackmagic Camera | full manual | bitrate only | keep, fix the receiver around it |
+| Larix Broadcaster | zoom, focus lock, fixed frame rate; store listing adds exposure lock, white balance lock and colour temperature. No manual ISO, shutter or focus found | SRT latency, video only mode | benchmark only |
+| Moblin | ISO, white balance, focus, exposure bias | SRT latency, many options | you found it inconsistent. Adaptive bitrate is on by default, which may be why |
+| NDI HX Camera, NDICam | auto with exposure compensation | none | not SRT, so no safety gate; reviews report fluctuating latency |
+| SRT Toolkit Pro, Stream to Studio, SmartPTZ | no manual ISO or shutter documented | little documented | no reason to prefer over Blackmagic Camera |
+| iRTSP | manual ISO and shutter | RTSP, not SRT | would need a new receiver input, unknown latency |
+
+None of these was installed or run; the table is from their store pages, sites and source.
+
+The sections below are the first version of the plan. They now describe the fallback: our own app and the receiver changes that go with it.
 
 ## The problem
 
-About 800 ms from lens to ATEM, with good WiFi. The budget is the ATEM's audio delay of 8 frames: 334 ms at 23.98 fps, 267 ms at 30, 160 ms at 50, 133 ms at 60. Blackmagic Camera works but its stream cannot be tuned. Moblin can be tuned but behaves inconsistently.
+About 800 ms from lens to ATEM by eye, with good WiFi. The budget is the ATEM's audio delay of 8 frames: 333 ms at 24 fps. Blackmagic Camera works but its stream cannot be tuned. Moblin can be tuned but behaves inconsistently.
 
 Signal strength and speed are not what sets this latency. Almost all of it is delay that the software adds on purpose or by design, at fixed points in the chain. That is good news: it can be removed, but only by owning both ends.
 
