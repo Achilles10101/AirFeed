@@ -5,3 +5,6 @@ windows/airfeed-windows.xml
 receiver/airfeed
 receiver/airfeed.exe
 receiver/dist/
+.claude/worktrees/
+receiver/tssend
+receiver/tssend.exe
