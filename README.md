@@ -2,7 +2,7 @@
 
 iPhone as a wireless camera into an ATEM Mini Pro ISO: iPhone over WiFi (SRT) to a Windows laptop, laptop over HDMI to the ATEM. Software only.
 
-**Status: base receiver built, hardware tests pending.** The receiver in `receiver/` is the first real piece. The camera side is still undecided and waits for the hardware test results. Decisions and findings are in `CLAUDE.md`.
+**Status: base receiver built; measured latency is about 800 ms, a plan to cut it is in `PLAN.md` and waits for a decision.** The receiver in `receiver/` is the first real piece. The camera side is still undecided and waits for the hardware test results. Decisions and findings are in `CLAUDE.md`.
 
 Nothing has been tested with a real iPhone, the Windows laptop or the ATEM. Each section below says what was verified and where.
 
