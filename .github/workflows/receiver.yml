@@ -1,5 +1,5 @@
-# Builds receiver/airfeed.c for Windows, runs the safety gate check (receiver/test.sh) on
-# the Windows build, checks that the bundle starts without MSYS2 and that a window shows
+# Builds receiver/airfeed.c and the test sender for Windows, runs the receiver test suite
+# (receiver/test.sh: safety gate and latency) on the Windows build, checks that the bundle starts without MSYS2 and that a window shows
 # video, then publishes the bundle as the artifact "airfeed-receiver-windows".
 # ponytail: the bundle carries every DLL of the MSYS2 FFmpeg package. Build FFmpeg with
 # only the H.264 and HEVC decoders if the size ever matters.
@@ -36,12 +36,13 @@ jobs:
           objdump -p airfeed.exe | grep -i '^Subsystem'
           objdump -p airfeed.exe | grep -qi 'Windows CUI' || { echo "::error::airfeed.exe is not a console program"; exit 1; }
 
-      - name: Safety gate check
+      - name: Receiver test suite (safety gate and latency)
         run: |
           PYTHON=python ./test.sh 2>&1 | tee test.out || fail=1
           echo "::notice::$(grep -v Terminated test.out | tr '\n' '~' | sed 's/~/%0A/g')"
           exit ${fail:-0}
 
+      # Only the receiver and its DLLs; the test tools (tssend.exe) stay out.
       - name: Bundle
         run: |
           mkdir dist
