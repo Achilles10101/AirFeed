@@ -17,6 +17,13 @@ usage: tsmangle.py <variant> <in.ts> <out.ts> [N]
             the video, so it must never be shown whole.
   boundary  frames that need at most 32 bytes of stuffing get it as PES header stuffing
             instead, so their payload ends exactly on a TS packet boundary
+  hdrsplit  every 30th frame: the PES header is split over the first two TS packets (the
+            first carries 8 bytes of it, the rest is stuffing)
+  stuff1straw  like stuff1st, but the stuffing stays in the first packet even when the PES
+            header then does not fit into it
+  multipes  every frame is split over two PES; the second has no time stamp and carries
+            on in mid frame
+  multipeslen  the same, with PES_packet_length filled in on both
 Prints how many frames it changed. Continuity counters of the video PID are renumbered.
 """
 import sys
@@ -169,6 +176,25 @@ def main():
                 pes = pes[:8] + bytes([pes[8] + stuffing]) + pes[9:hdr_len] + b"\xff" * stuffing + pes[hdr_len:]
                 new = pack(vpid, pes, flags, extra, lambda i, left, room: room)
                 assert (len(new[-1]) == TS and (new[-1][3] & 0x20) == 0), "last packet should be full"
+        elif variant == "hdrsplit":
+            if k % 30 == 7 and len(idx) >= 2:
+                new = pack(vpid, pes, flags, extra, lambda i, left, room: 8 if i == 0 else room)
+        elif variant == "stuff1straw":
+            first_room = 184 - af_size(flags, extra, 0)
+            first = (len(pes) - first_room - 1) % 184 + 1 if len(pes) > first_room else None
+            if first is not None and first < first_room:
+                new = pack(vpid, pes, flags, extra, lambda i, left, room: first if i == 0 else room)
+        elif variant in ("multipes", "multipeslen"):
+            es = pes[hdr_len:]
+            if len(es) > 400:
+                half = len(es) // 2
+                p1 = bytearray(pes[:hdr_len] + es[:half])
+                p2 = bytearray(b"\x00\x00\x01" + pes[3:4] + b"\x00\x00\x80\x00\x00" + es[half:])
+                if variant == "multipeslen":
+                    for q in (p1, p2):
+                        q[4:6] = (len(q) - 6).to_bytes(2, "big") if len(q) - 6 <= 0xFFFF else b"\0\0"
+                full = lambda i, left, room: room
+                new = pack(vpid, bytes(p1), flags, extra, full) + pack(vpid, bytes(p2), None, b"", full)
         else:
             sys.exit("unknown variant " + variant)
         if new is not None:

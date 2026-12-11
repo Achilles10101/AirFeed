@@ -121,13 +121,15 @@ Send back the screenshots, the N and one status line for each app. If you can, a
 
 ### Build and check it yourself
 
-`cd receiver && make test`. This builds the receiver and the test sender `tssend`, then runs `test.sh`: 41 scenarios, each a known clip sent through real SRT and a relay that drops, delays or cuts packets. Every frame that would be shown is compared with the original, and the delay from sending a frame to showing it is measured. It takes about five minutes. `SCENARIOS=adv ./test.sh` runs only one group (`classic`, `new`, `adv`, `delay`, `loss`, `outage`, `clean`, `sender`). It needs `ffmpeg`, `srt` (for `srt-live-transmit`), `sdl3` and `python3`. The Windows build is made by `.github/workflows/receiver.yml` with MSYS2 and runs the same suite.
+`cd receiver && make test`. This builds the receiver and the test sender `tssend`, then runs `test.sh`: 50 scenarios, each a known clip sent through real SRT and a relay that drops, delays or cuts packets. Every frame that would be shown is compared with the original, and the delay from sending a frame to showing it is measured. It takes about six minutes. `SCENARIOS=adv ./test.sh` runs only one group (`classic`, `new`, `adv`, `delay`, `loss`, `outage`, `clean`, `sender`). It needs `ffmpeg`, `srt` (for `srt-live-transmit`), `sdl3` and `python3`. The Windows build is made by `.github/workflows/receiver.yml` with MSYS2 and runs the same suite.
 
 ### What is verified
 
 In a cloud Linux machine, on one machine over real SRT, with synthetic H.264 and HEVC clips and the real Blackmagic capture from October:
 
-- Zero damaged frames shown in all 41 scenarios: clean link, 2 and 5% random loss, loss in bursts, 1.5 s outages, delay and jitter, both SRT delivery orders, streams built to mislead the early finish, and gaps the SRT sequence numbers do not show. The suite fails when a defence is switched off in a scratch copy (24 to 499 damaged frames, depending on which), so it can fail.
+- Zero damaged frames shown in all 50 scenarios: clean link, 2 and 5% random loss, loss in bursts, 1.5 s outages, delay and jitter, both SRT delivery orders, streams built to mislead the early finish, gaps the SRT sequence numbers do not show, and unusual but legal packaging (split PES headers, frames spread over two PES). The suite fails when a defence is switched off in a scratch copy (24 to 499 damaged frames, depending on which), so it can fail.
+- An independent review found two kinds of legal packaging that got damaged frames past the gate (98 to 322 per 10 s clip). Both are fixed and are now in the suite; the receiver from before the fix fails those scenarios.
+- Reconnect, tried by hand: a sender killed and started again was picked up in about 0.3 s without a fast-forward; a second sender was turned away while the first was live.
 - Delay from sending a frame to the moment it would be shown, median, 1080p24 at 8 Mbit/s: 131 ms with the old default (`-latency 120`), 28 ms with the new one. A sender asking for 500 ms: 511 ms before, 29 ms now. With frame ends marked (the October capture, as repackaged by ffmpeg): 19 ms against 55 ms without.
 - The display loop with a simulated 60 Hz screen: a frame waits about 8 ms for the screen with `-latch 1`, about 17 ms with `-latch 0`.
 
@@ -143,6 +145,8 @@ The bundle is 84 files and 126 MB because it carries the whole MSYS2 FFmpeg pack
 - With `-latency 0` a packet resent later than `-reorder` ms is given up, and the picture holds and then goes black until the next keyframe. Raise `-reorder` if `losses` climbs on a good link; each ms is only paid when a packet is actually missing.
 - 8 bit 4:2:0 video only. 10 bit HEVC shows black and a message.
 - Software decoding, H.264 on one thread.
+- The early finish is only used for H.264 with one slice per frame. HEVC always waits for the next frame.
+- A stream packaged in a way the receiver cannot read safely gives black and a message, not a picture.
 - Reopening the gate needs a real keyframe (H.264 IDR or HEVC IRAP). A camera app that never sends one after the start would stay black after the first loss.
 - The display is not locked to the camera's clock, so now and then a frame is shown twice or skipped.
 - `-hz` takes whole numbers, so it cannot choose between 23.976 and 24 Hz if the display offers both.

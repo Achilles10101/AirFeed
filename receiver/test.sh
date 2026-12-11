@@ -52,7 +52,8 @@ for c in h264 hevc cam; do ref "$tmp/$c.ts" > "$tmp/$c.ref"; done
 # like the original, or the reference MD5s would not apply. The exception is ccgap, which
 # loses packets before SRT on purpose and is checked against the clean reference.
 setup_fail=0
-for sv in cam:peslen cam:stuff1st cam:turncoat cam:boundary h264:turncoat h264:ccgap; do
+for sv in cam:peslen cam:stuff1st cam:turncoat cam:boundary h264:turncoat h264:ccgap \
+    cam:hdrsplit hevc:hdrsplit cam:stuff1straw hevc:stuff1straw cam:multipes hevc:multipes cam:multipeslen hevc:multipeslen; do
     src=${sv%:*} v=${sv#*:}
     $PY tsmangle.py $v "$tmp/$src.ts" "$tmp/$src-$v.ts" > /dev/null || setup_fail=1
     if [ $v = ccgap ]; then cp "$tmp/$src.ref" "$tmp/$src-$v.ref"; continue; fi
@@ -120,6 +121,15 @@ a-turncoat-d10    adv,new,clean         p new            cam-turncoat ts0/0 d10 
 a-boundary        adv,new,clean         p new            cam-boundary ts1/0 clean  clean
 a-turncoat-h264   adv,new,clean         p new            h264-turncoat ts0/0 clean turncoat
 a-ccgap           adv,classic,loss      p classic        h264-ccgap   ts1/0 clean  loss
+a-hdrsplit        adv,new,clean         p new            cam-hdrsplit      ts0/0 clean clean
+a-hdrsplit-hevc   adv,new,clean         p new            hevc-hdrsplit     ts0/0 clean clean
+a-stuff1raw       adv,new,clean         p new            cam-stuff1straw   ts0/0 clean clean
+a-stuff1raw-hevc  adv,new,clean         p new            hevc-stuff1straw  ts1/0 clean clean
+a-multipes        adv,new,clean         p new            cam-multipes      ts0/0 clean clean
+a-multipes-hevc   adv,new,clean         p new            hevc-multipes     ts1/0 d10   clean
+a-multipes-5%     adv,new,loss          p new            hevc-multipes     ts0/0 5%d10 loss
+a-multipeslen     adv,new,clean         p new            cam-multipeslen   ts1/0 clean clean
+a-multipeslen-hevc adv,new,clean        p new            hevc-multipeslen  ts0/0 clean clean
 a-ccgap-new       adv,new,loss          p new            h264-ccgap   ts0/0 d10    loss
 "
 

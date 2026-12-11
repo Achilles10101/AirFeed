@@ -2,8 +2,8 @@
 // screen on the display that feeds the ATEM.
 //
 // The part no off-the-shelf player has is the safety gate: a frame is shown only if every
-// packet of it arrived and it decoded without complaint. After any damage nothing new is
-// shown until the next keyframe. Meanwhile the last good frame is held for -hold ms, then
+// packet of it arrived, the same held for every frame since the last keyframe, and it
+// decoded without complaint. After any damage nothing new is shown until the next keyframe. Meanwhile the last good frame is held for -hold ms, then
 // the screen goes black.
 //
 // usage: airfeed [-port 9000] [-latency 0] [-reorder 60] [-maxlate 150] [-early 1] [-hold 500]
@@ -12,7 +12,8 @@
 //             lost packets are waited for in the receiver's own reorder window instead.
 //             N > 0 = SRT's own buffer of N ms (the camera may ask for more; the larger wins)
 //   -reorder  with -latency 0: how long to wait for a resent packet before giving up, in ms
-//   -maxlate  a frame this many ms behind live that arrives in a catch-up burst is not shown
+//   -maxlate  a frame this many ms behind live is not shown if it arrives in a catch-up
+//             burst, right after a stall, or pieced together from resent packets; 0 = off
 //   -early    1 = finish a frame when its last packet arrives, if the stream shows which
 //             that is (see ts_packet), 0 = when the next frame starts
 //   -hold     how long the last good frame stays on screen before black, in ms
@@ -72,6 +73,16 @@ static int64_t last_out_pts;
 
 static int synced;        // gate open: frames are being let through
 
+// A PES header can be cut anywhere by the TS packaging, so it is collected here first,
+// together with the first bytes of the PES payload, which help to tell whether a new
+// frame begins (see pes_begin).
+#define PEEK 6
+#define AU_MAX (8 << 20) // no frame is this large: a stream that never starts a new one is broken
+static uint8_t ph[9 + 255 + PEEK];
+static int ph_on, ph_len, ph_pkts; // collecting; bytes so far; TS packets so far
+static Uint64 ph_t;                // when the PES's first packet came out of SRT
+static int au_open;                // a frame, whole or broken, has been begun on this connection
+
 // End of frame detection, per connection (see ts_packet).
 static int pes_known, pes_left; // the PES announced its length; bytes of it still to come
 static int au_pkts, au_mark;    // TS packets of the frame so far; the one that signalled the end
@@ -128,6 +139,7 @@ static void lose(void) {
     if (au_ok || synced) n_losses++;
     au_ok = 0;
     au_done = au_pending = 0; // what follows cannot be blamed on the end of frame signal
+    ph_on = 0;                // a PES header being collected may have lost bytes
     last_cc = -1;
     desync();
 }
@@ -150,6 +162,9 @@ static int is_keyframe(void) {
 // takes care of the clock offset and of slow drift. A late frame is withheld only while
 // frames arrive faster than real time, or right after a stall: if the delay rises and stays
 // up (a phone app whose send queue grows) frames come at normal pace and are still shown.
+// A late frame whose packets took longer than -maxlate to arrive is withheld too: it was
+// pieced together from resent packets. Waiting for the next frame to start does not count
+// as arriving, so a slow frame rate alone makes no frame late.
 #define LW 256
 static struct { Uint64 t; int64_t d; } lw[LW];
 static int lw_n;
@@ -163,15 +178,11 @@ static void lateness_reset(void) {
     lw_pts = AV_NOPTS_VALUE;
 }
 
-// Returns 1 if the frame should not be shown. *ms is its lateness. assembly: how long it
-// took to come together, ms.
+// Returns 1 if the frame should not be shown. *ms is its lateness. assembly: the time
+// from its first to its last packet, ms.
 static int lateness(Uint64 t, int64_t pts, double assembly, double *ms) {
-    // A frame that took longer than -maxlate to come together (it sat behind a stall) is
-    // that late whatever the comparison below says; this also covers the first frame of a
-    // connection, which has nothing to compare with.
-    int stuck = maxlate_ms > 0 && assembly > maxlate_ms;
-    *ms = stuck ? assembly : 0;
-    if (pts == AV_NOPTS_VALUE) return stuck;
+    *ms = 0;
+    if (pts == AV_NOPTS_VALUE) return 0; // nothing to measure with
     int64_t step = lw_pts == AV_NOPTS_VALUE ? 0 : pts_diff(pts, lw_pts);
     if (step > 90000 || step < -90000) lw_n = lw_settled = lw_stalled = 0; // a jump of over a second: start again
     double arrival = lw_n ? (t - lw_t) / 1e6 : 0, span = step / 90.0; // since the previous frame, ms
@@ -185,8 +196,11 @@ static int lateness(Uint64 t, int64_t pts, double assembly, double *ms) {
     lw_n++;
     for (int i = 0; i < LW && i < lw_n; i++)
         if (t - lw[i].t < 4000000000ULL && lw[i].d < min) min = lw[i].d;
-    *ms = SDL_max(*ms, (d - min) / 1000.0);
-    if (stuck) {
+    *ms = (d - min) / 1000.0;
+    // The first frame of a connection has nothing to compare with. If it took longer than
+    // -maxlate to come together it sat behind a stall.
+    if (lw_n == 1 && maxlate_ms > 0 && assembly > maxlate_ms) {
+        *ms = assembly;
         lw_stalled = 1;
         return 1;
     }
@@ -201,9 +215,10 @@ static int lateness(Uint64 t, int64_t pts, double assembly, double *ms) {
         if (burst && lw_stalled) return 1;
         if (!burst) lw_settled = 1;
     }
+    if (assembly > maxlate_ms) lw_stalled = 1;
     // Late and part of a burst, or late and the first frame after a stall (it came more
-    // than -maxlate ms later than its time stamp says).
-    return *ms > maxlate_ms && (burst || arrival - span > maxlate_ms);
+    // than -maxlate ms later than its time stamp says), or late and slow to arrive.
+    return *ms > maxlate_ms && (burst || arrival - span > maxlate_ms || assembly > maxlate_ms);
 }
 
 static void print_md5(const AVFrame *f) {
@@ -272,7 +287,7 @@ static void flush_au(void) {
     double late_ms;
     // Lateness counts from when the frame was known to be whole, which includes waiting
     // for the next frame to start when it has no end signal.
-    int late = lateness(handed, au_pts, (handed - au_first) / 1e6, &late_ms);
+    int late = lateness(handed, au_pts, (au_last - au_first) / 1e6, &late_ms);
     if (au_ok && !synced && is_keyframe()) synced = 1;
     if (!au_ok || !synced) {
         n_withheld++;
@@ -286,11 +301,14 @@ static void flush_au(void) {
     pkt->data = au;
     pkt->size = au_len;
     pkt->pts = au_pts;
-    int r = avcodec_send_packet(dec, pkt), reorder = dec->has_b_frames;
+    int r = avcodec_send_packet(dec, pkt), reorder = dec->has_b_frames, got = 0;
     while (r >= 0 && (r = avcodec_receive_frame(dec, frame)) >= 0) {
+        got++;
         // Third line of defence: the decoder itself reports damage. It does not catch
-        // everything: FFmpeg 6.1 flagged no truncated HEVC frame and missed an H.264 frame
-        // cut short by 4 bytes (see ts_packet for why that matters).
+        // everything: FFmpeg 6.1 flagged most truncated HEVC frames as fine, and H.264
+        // frames of several slices with a slice or a few bytes missing (see ts_packet for
+        // why that matters). It also shows frames whose reference frame never reached it
+        // without a flag, so no frame may be dropped in front of it without closing the gate.
         if ((frame->flags & AV_FRAME_FLAG_CORRUPT) || frame->decode_error_flags) {
             r = AVERROR_INVALIDDATA;
             break;
@@ -321,6 +339,14 @@ static void flush_au(void) {
     }
     if (dec && dec->has_b_frames != reorder) logf_("the decoder holds %d frames for reordering", dec->has_b_frames);
     if (r < 0 && r != AVERROR(EAGAIN)) desync();
+    // A stream that does not reorder gives one picture per frame. If the decoder kept this
+    // one to itself, it and what the receiver passes on no longer match.
+    else if (!got && dec && !dec->has_b_frames) {
+        static int said;
+        if (!said++) logf_("the decoder returned no picture for a frame: waiting for the next keyframe");
+        n_losses++;
+        desync();
+    }
 }
 
 // ---- MPEG-TS -----------------------------------------------------------------------
@@ -337,11 +363,12 @@ static void psi(int pid, const uint8_t *d, int n) {
             if (s[i] << 8 | s[i + 1]) pmt_pid = ((s[i + 2] & 0x1f) << 8) | s[i + 3];
     } else if (pid == pmt_pid && s[0] == 0x02) {
         int i = 12 + (((s[10] & 0x0f) << 8) | s[11]), v = -1, a = -1;
+        enum AVCodecID c = AV_CODEC_ID_NONE;
         for (; i + 5 <= end; i += 5 + (((s[i + 3] & 0x0f) << 8) | s[i + 4])) {
             int type = s[i], es = ((s[i + 1] & 0x1f) << 8) | s[i + 2];
             if ((type == 0x1b || type == 0x24) && v < 0) {
                 v = es;
-                codec = type == 0x1b ? AV_CODEC_ID_H264 : AV_CODEC_ID_HEVC;
+                c = type == 0x1b ? AV_CODEC_ID_H264 : AV_CODEC_ID_HEVC;
             }
             // MPEG audio, AAC, LATM, AC-3, E-AC-3, or private data with an audio descriptor
             // (Opus, AC-3).
@@ -352,7 +379,16 @@ static void psi(int pid, const uint8_t *d, int n) {
                     audio = 1;
             if (audio && a < 0) a = es;
         }
-        if (v >= 0) vpid = v;
+        if (v >= 0 && (v != vpid || c != codec)) {
+            // Another video stream or codec in mid connection: what is half assembled was
+            // read by the old rules. Start again at the next keyframe.
+            if (vpid >= 0) {
+                lose();
+                au_open = 0;
+            }
+            vpid = v;
+            codec = c;
+        }
         apid = a;
     }
 }
@@ -384,8 +420,8 @@ static int slices(void) {
 static void learn(void) {
     if (!au_ok || early <= 0 || early_dead || au_mark < 0) return; // no signal: neutral
     int k = au_kind;
-    // signalled before the end, or stuffing on a frame of several slices: no use
-    if (au_mark != au_pkts - 1 || (k == 2 && slices() != 1)) {
+    // signalled before the end, or a frame of several slices: no use
+    if (au_mark != au_pkts - 1 || slices() != 1) {
         early_run[k] = 0;
         return;
     }
@@ -393,6 +429,102 @@ static void learn(void) {
         early_on[k] = 1;
         logf_("frame ends are marked (%s): frames are finished on their last packet", k == 1 ? "PES length" : "stuffing");
     }
+}
+
+// More data for the frame being assembled. Returns 0 if it is to be dropped.
+static int more(void) {
+    if (au_done) {
+        // More of a frame that was already finished and shown: the end signal was
+        // wrong. The frame went out truncated unless the decoder caught it.
+        logf_("DAMAGE: a frame continued after its end was signalled; early completion off for this connection");
+        early_on[1] = early_on[2] = 0;
+        early_dead = 1;
+        au_done = 0;
+        lose();
+        return 0;
+    }
+    if (au_pending) {
+        // Caught in time, within the same SRT message: nothing was shown, no harm done.
+        logf_("a frame continued after its end was signalled; early completion off for this connection");
+        early_on[1] = early_on[2] = au_pending = 0;
+        early_dead = 1;
+    }
+    return au_ok;
+}
+
+static void au_add(const uint8_t *d, int n) {
+    if (au_len + n + AV_INPUT_BUFFER_PADDING_SIZE > au_cap) {
+        int cap = 2 * au_cap + (1 << 20);
+        uint8_t *b = au_len + n > AU_MAX ? NULL : av_realloc(au, cap);
+        if (!b) { // a frame without end, or no memory
+            lose();
+            return;
+        }
+        au = b;
+        au_cap = cap;
+    }
+    memcpy(au + au_len, d, n);
+    au_len += n;
+}
+
+// A PES header and the first PEEK bytes of its payload are in ph. Either a new frame
+// begins here, or the frame being assembled goes on: a muxer may spread a frame over
+// several PES (one that fills in PES lengths has to, above 64 KB). Returns 0 if the
+// payload is to be dropped.
+//
+// A new frame has a time stamp of its own, or opens with an access unit delimiter. More of
+// the same frame has no time stamp (or the same one) and does not open with a start code,
+// since it carries on in mid frame. A PES that fits neither (no time stamp of its own, yet
+// a start code that is not a delimiter) could be either, so it closes the gate.
+static int pes_begin(void) {
+    const uint8_t *pl = ph + 9 + ph[8];
+    if (ph[0] || ph[1] || ph[2] != 1) { // not a PES
+        lose();
+        return 0;
+    }
+    int64_t pts = (ph[7] & 0x80) && ph[8] >= 5 ? pes_pts(ph) : AV_NOPTS_VALUE;
+    int z = 0;
+    while (z < 3 && !pl[z]) z++;
+    int sc = z >= 2 && pl[z] == 1; // payload opens with a start code
+    int nal = !sc ? -1 : codec == AV_CODEC_ID_H264 ? pl[z + 1] & 0x1f : (pl[z + 1] >> 1) & 0x3f;
+    int aud = nal == (codec == AV_CODEC_ID_H264 ? 9 : 35);
+    if (au_open && !aud && (pts == AV_NOPTS_VALUE || pts == au_pts)) {
+        if (sc) {
+            static int said;
+            if (!said++) logf_("cannot tell where frames begin in this stream (a PES with no time stamp of its own)");
+            lose();
+            return 0;
+        }
+        if (!more()) return 0;
+        au_pkts += ph_pkts;
+    } else {
+        // Without an end signal a frame is complete only when the next one starts, which
+        // costs one frame of delay.
+        if (!au_done) {
+            learn();
+            flush_au();
+        }
+        au_len = au_done = au_pending = 0;
+        au_mark = -1;
+        au_pkts = ph_pkts;
+        au_first = ph_t;
+        au_pts = pts;
+        au_open = 1;
+        au_ok = sc;
+        if (!sc) { // not the start of a frame: the stream is broken, or its start was lost
+            lose();
+            return 0;
+        }
+        if (au_pts != AV_NOPTS_VALUE && audio_pts != AV_NOPTS_VALUE) {
+            cur.ahead_n++;
+            cur.ahead_sum += pts_diff(audio_pts, au_pts) / 90.0;
+        }
+    }
+    int len = ph[4] << 8 | ph[5];
+    pes_known = len > 0;
+    pes_left = len - 3 - ph[8] - PEEK;
+    au_add(pl, PEEK);
+    return au_ok;
 }
 
 static void ts_packet(const uint8_t *p) {
@@ -419,68 +551,48 @@ static void ts_packet(const uint8_t *p) {
     last_cc = cc;
 
     if (start) {
-        // Without an end signal a frame is complete only when the next one starts, which
-        // costs one frame of delay.
-        if (!au_done) {
-            learn();
-            flush_au();
-        }
-        au_len = au_done = au_pending = 0;
-        au_mark = -1;
-        au_pkts = 1;
-        au_first = au_last = now_ns;
-        au_ok = n >= 9 && d[0] == 0 && d[1] == 0 && d[2] == 1 && 9 + d[8] <= n;
-        if (!au_ok) return;
-        au_pts = AV_NOPTS_VALUE;
-        if ((d[7] & 0x80) && d[8] >= 5) au_pts = pes_pts(d);
-        if (au_pts != AV_NOPTS_VALUE && audio_pts != AV_NOPTS_VALUE) {
-            cur.ahead_n++;
-            cur.ahead_sum += pts_diff(audio_pts, au_pts) / 90.0;
-        }
-        int len = d[4] << 8 | d[5];
-        pes_known = len > 0;
-        pes_left = len - (n - 6);
-        n -= 9 + d[8];
-        d += 9 + d[8];
-    } else {
-        if (au_done) {
-            // More of a frame that was already finished and shown: the end signal was
-            // wrong. The frame went out truncated unless the decoder caught it.
-            logf_("DAMAGE: a frame continued after its end was signalled; early completion off for this connection");
-            early_on[1] = early_on[2] = 0;
-            early_dead = 1;
-            au_done = 0;
-            lose();
-            return;
-        }
-        if (au_pending) {
-            // Caught in time, within the same SRT message: nothing was shown, no harm done.
-            logf_("a frame continued after its end was signalled; early completion off for this connection");
-            early_on[1] = early_on[2] = au_pending = 0;
-            early_dead = 1;
-        }
-        if (!au_ok) return;
-        au_pkts++;
-        au_last = now_ns;
-        pes_left -= n;
+        if (ph_on) lose(); // the PES before this one ended inside its own header
+        ph_on = 1;
+        ph_len = ph_pkts = 0;
+        ph_t = now_ns;
     }
-    if (!au_ok) return;
+    if (ph_on) {
+        ph_pkts++;
+        for (;;) {
+            int need = ph_len < 9 ? 9 : 9 + ph[8] + PEEK;
+            if (ph_len >= 9 && ph_len == need) break;
+            if (!n) return; // the rest is in the next packet
+            int take = SDL_min(n, need - ph_len);
+            memcpy(ph + ph_len, d, take);
+            ph_len += take;
+            d += take;
+            n -= take;
+        }
+        ph_on = 0;
+        if (!pes_begin()) return;
+    } else {
+        if (!au_open || !more()) return;
+        au_pkts++;
+    }
+    au_last = now_ns;
+    pes_left -= n;
     if (pes_known && pes_left < 0) { // more than the PES announced
         lose();
         return;
     }
-    // End of frame signals. (a) The PES announced its length and it is all here.
-    // (b) H.264 with one slice per frame only: the packet is padded with
-    // adaptation field stuffing, which a muxer normally does only on the last packet of a
-    // PES. (b) is a guess about a muxer we have not seen, so if it is wrong the decoder has
-    // to catch the truncated frame. Measured with FFmpeg 6.1: for one-slice H.264 decoded on
-    // one thread it caught every cut tried (or the picture came out identical); for HEVC it
-    // missed most cuts, one slice or not; with several slices a missing trailing slice or a
-    // few missing bytes went unflagged. Hence those limits.
+    // End of frame signals, used for H.264 with one slice per frame only. (a) The PES
+    // announced its length and it is all here. (b) The packet is padded with adaptation
+    // field stuffing, which a muxer normally does only on the last packet of a PES.
+    // Neither is proof: (b) is a guess about a muxer we have not seen, and after (a) the
+    // frame may go on in another PES. So if a signal is wrong the decoder has to catch the
+    // truncated frame. Measured with FFmpeg 6.1: for one-slice H.264 decoded on one thread
+    // it caught every cut tried (or the picture came out identical); for HEVC it missed
+    // most cuts, one slice or not; with several slices a missing trailing slice or a few
+    // missing bytes went unflagged. Hence those limits.
     // Each signal must first prove itself: it has to fall exactly on the last packet for 48
-    // frames in a row (stuffing: each with one slice), with completion on the next start
-    // meanwhile. The frame is finished only after the rest of its SRT message is parsed, so
-    // a wrong signal inside one message costs nothing.
+    // frames in a row, each with one slice, with completion on the next start meanwhile.
+    // The frame is finished only after the rest of its SRT message is parsed, so a wrong
+    // signal inside one message costs nothing.
     int stuffed = 0;
     if ((afc & 2) && !start) {
         int afl = p[4], used = 1, fl = p[5];
@@ -494,24 +606,19 @@ static void ts_packet(const uint8_t *p) {
             stuffed = afl > used;
         }
     }
-    int kind = pes_known ? (pes_left == 0) : (stuffed && codec == AV_CODEC_ID_H264) * 2;
+    int kind = codec != AV_CODEC_ID_H264 ? 0 : pes_known ? (pes_left == 0) : stuffed * 2;
     if (kind && au_mark < 0) {
         au_mark = au_pkts - 1;
         au_kind = kind;
     }
-    if (au_len + n + AV_INPUT_BUFFER_PADDING_SIZE > au_cap) {
-        au_cap = 2 * au_cap + (1 << 20);
-        au = av_realloc(au, au_cap);
-    }
-    memcpy(au + au_len, d, n);
-    au_len += n;
-    if (kind && early_on[kind]) au_pending = kind;
+    au_add(d, n);
+    if (au_ok && kind && early_on[kind]) au_pending = kind;
 }
 
 // The SRT message has been parsed: finish a frame whose end was signalled in it.
 static void message_done(void) {
     if (!au_pending) return;
-    if (au_pending == 2 && slices() != 1) {
+    if (slices() != 1) {
         // A frame of several slices: a missing trailing slice could pass the decoder.
         logf_("a frame with several slices: early completion off for this connection");
         early_on[1] = early_on[2] = au_pending = 0;
@@ -638,14 +745,25 @@ static void roll_second(void) {
     if (dump) fflush(dump), fflush(dump_idx);
 }
 
+static SRTSOCKET listener;
+static int listen_eid;
+static int queued_ms; // how long the connection waited before it was accepted
+
+// True if a camera is waiting to be accepted.
+static int camera_waiting(int wait_ms) {
+    SRTSOCKET r[1];
+    int rn = 1;
+    return srt_epoll_wait(listen_eid, r, &rn, NULL, NULL, wait_ms, NULL, NULL, NULL, NULL) > 0;
+}
+
 // One camera connection, from connect to disconnect.
 static void stream(void) {
     char msg[1500];
     int64_t recv_seen = 0;
-    Uint64 last_msg = SDL_GetTicksNS(), last_check = 0;
+    Uint64 last_msg = SDL_GetTicksNS(), last_check = 0, pending = 0;
 
     pmt_pid = vpid = apid = last_cc = -1;
-    au_len = au_ok = synced = au_done = au_pending = 0;
+    au_len = au_ok = synced = au_done = au_pending = au_open = ph_on = 0;
     memset(early_on, 0, sizeof early_on);
     memset(early_run, 0, sizeof early_run);
     early_dead = 0;
@@ -656,6 +774,9 @@ static void stream(void) {
     for (int i = 0; i < RW; i++) rw[i].len = 0;
     audio_pts = AV_NOPTS_VALUE;
     lateness_reset();
+    // A connection that waited to be accepted starts with a backlog: do not show it in fast
+    // forward (see lateness).
+    if (queued_ms > 250) lw_stalled = 1;
     for (;;) {
         SRT_MSGCTRL mc = srt_msgctrl_default;
         int n = srt_recvmsg2(conn, msg, sizeof msg, &mc);
@@ -669,6 +790,23 @@ static void stream(void) {
             if (now_ns - last_check > 100000000) {
                 SRT_TRACEBSTATS s;
                 last_check = now_ns;
+                // A camera app that was restarted, or lost its connection, connects again
+                // while SRT still waits for the old connection (5 s by default). Take the
+                // new one as soon as this one has been silent for a moment. If this one
+                // still delivers a second later, the other is someone else: turn it away.
+                if (!camera_waiting(0)) pending = 0;
+                else if (now_ns - last_msg > 300000000) {
+                    logf_("a camera is connecting and this connection is silent: switching over");
+                    break;
+                } else if (!pending) pending = now_ns;
+                else if (now_ns - pending > 1000000000) {
+                    SRTSOCKET x = srt_accept(listener, NULL, NULL);
+                    if (x != SRT_INVALID_SOCK) {
+                        srt_close(x);
+                        logf_("a second connection was turned away: the camera is live");
+                    }
+                    pending = 0;
+                }
                 if (srt_bstats(conn, &s, 0) != SRT_ERROR) {
                     if (s.pktRecvTotal != recv_seen && now_ns - last_msg > 3000000000ULL && recv_seen) {
                         logf_("SRT receives packets but has handed none over for 3 s: closing the connection");
@@ -694,8 +832,12 @@ static void stream(void) {
 
 static int receive(void *arg) {
     if (!md5_mode) SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_HIGH);
-    SRTSOCKET listener = srt_create_socket();
+    listener = srt_create_socket();
     struct sockaddr_in sa = {0};
+    int no = 0, yes = 1, in = SRT_EPOLL_IN;
+    // The listener never blocks, so that looking for a second connection cannot hold up
+    // the one that is live.
+    srt_setsockflag(listener, SRTO_RCVSYN, &no, sizeof no);
     sa.sin_family = AF_INET;
     sa.sin_port = htons(port);
     sa.sin_addr.s_addr = INADDR_ANY;
@@ -730,11 +872,18 @@ static int receive(void *arg) {
     pkt = av_packet_alloc();
     frame = av_frame_alloc();
     rw = av_mallocz(RW * sizeof *rw);
-    for (;;) {
-        logf_("waiting for the camera on UDP port %d", port);
+    listen_eid = srt_epoll_create();
+    srt_epoll_add_usock(listen_eid, listener, &in);
+    for (int waiting = 0;;) {
+        if (!waiting++) logf_("waiting for the camera on UDP port %d", port);
+        if (!camera_waiting(1000)) continue;
         SRTSOCKET s = srt_accept(listener, NULL, NULL);
         if (s == SRT_INVALID_SOCK) continue;
+        waiting = 0;
         int ms = 0, peer = 0, len = sizeof ms, timeout = 5;
+        SRT_TRACEBSTATS st;
+        queued_ms = srt_bstats(s, &st, 0) == SRT_ERROR ? 0 : (int)st.msTimeStamp;
+        srt_setsockflag(s, SRTO_RCVSYN, &yes, sizeof yes); // reads wait, up to the timeout below
         srt_getsockflag(s, SRTO_RCVLATENCY, &ms, &len);
         len = sizeof peer;
         srt_getsockflag(s, SRTO_PEERLATENCY, &peer, &len);
@@ -960,6 +1109,8 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+    hold_ms = SDL_max(hold_ms, 0);
+    reorder_ms = SDL_max(reorder_ms, 0);
     srt_startup();
     if (md5_mode) return receive(NULL);
 
@@ -1111,7 +1262,8 @@ int main(int argc, char **argv) {
         Uint64 t_call = SDL_GetTicksNS();
         SDL_RenderPresent(ren);
         Uint64 t_ret = SDL_GetTicksNS();
-        if (!vsync && !latching) SDL_Delay(2);
+        // Do not spin when present does not wait (no vsync, or a hidden window).
+        if (!latching && (!vsync || t_ret - t_call < 1000000)) SDL_Delay(2);
 
         // Where the refresh this frame goes up at is (anchor); the next frame aims at the
         // one after it. A present that missed the refresh it aimed at counts as missed.
