@@ -57,7 +57,7 @@ for sv in cam:peslen cam:stuff1st cam:turncoat cam:boundary h264:turncoat h264:c
     $PY tsmangle.py $v "$tmp/$src.ts" "$tmp/$src-$v.ts" > /dev/null || setup_fail=1
     if [ $v = ccgap ]; then cp "$tmp/$src.ref" "$tmp/$src-$v.ref"; continue; fi
     ref "$tmp/$src-$v.ts" > "$tmp/$src-$v.ref"
-    cmp -s "$tmp/$src.ref" "$tmp/$src-$v.ref" || { echo "FAIL: mangled stream $src-$v does not decode like the original"; setup_fail=1; }
+    [ -s "$tmp/$src.ref" ] && [ "$(cat "$tmp/$src.ref")" = "$(cat "$tmp/$src-$v.ref")" ] || { echo "FAIL: mangled stream $src-$v does not decode like the original"; setup_fail=1; }
 done
 [ $setup_fail = 0 ] || exit 1
 srt_ffmpeg=$(ffmpeg -v quiet -protocols | grep -qw srt && echo 1 || echo 0)

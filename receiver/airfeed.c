@@ -767,7 +767,7 @@ static void rx_status(char *buf, size_t n) {
     int f = s.frames ? s.frames : 1;
     char ahead[32] = "n/a";
     if (s.ahead_n) snprintf(ahead, sizeof ahead, "%.0f ms", s.ahead_sum / s.ahead_n);
-    snprintf(buf, n, "passed %d, withheld %d, late %d, losses %d | frame in %.1f, wait %.1f, decode %.1f ms | "
+    snprintf(buf, n, "passed %d, withheld %d, late %d, losses %d | frame in %.1f, end wait %.1f, decode %.1f ms | "
              "late avg %.0f max %.0f ms | sound ahead %s",
              n_passed, n_withheld, n_late, n_losses, s.asm_ms / f, s.wait_ms / f, s.dec_ms / f,
              s.late_n ? s.late_sum / s.late_n : 0, s.late_max, ahead);
@@ -1045,7 +1045,7 @@ int main(int argc, char **argv) {
     int missed = 0, n_iv = 0;
     Uint64 iv[512], bk[512];    // present-to-present and blocked times, while measuring
     int n_how[3] = {0};         // presents timed by vblank, by vsync, by the clock
-    Acc a_asm = {0}, a_dec = {0}, a_wait = {0}, a_show = {0}, a_total = {0}, a_block = {0};
+    Acc a_wait = {0}, a_show = {0}, a_total = {0}, a_block = {0};
     for (;;) {
         SDL_Event e;
         while (SDL_PollEvent(&e))
@@ -1149,8 +1149,6 @@ int main(int argc, char **argv) {
             // the margin just before the picture comes back.
             if (t_call - t_latch > work_max) work_max = t_call - t_latch;
             acc_add(&a_show, t_ret - t_latch);
-            if (ft.first && ft.complete >= ft.first) acc_add(&a_asm, ft.complete - ft.first);
-            if (ft.complete && ft.decoded >= ft.complete) acc_add(&a_dec, ft.decoded - ft.complete);
             if (ft.decoded && t_latch >= ft.decoded) acc_add(&a_wait, t_latch - ft.decoded);
             if (ft.first && t_ret >= ft.first) acc_add(&a_total, t_ret - ft.first);
         }
@@ -1196,27 +1194,29 @@ int main(int argc, char **argv) {
                 if (quiet) quiet--;
             }
             SRT_TRACEBSTATS s;
-            char rx[256], b[7][32], lt[64];
+            char rx[320], b[4][32], how[64], lt[64];
             rx_status(rx, sizeof rx);
             if (latch_on) snprintf(lt, sizeof lt, "margin %.1f, missed %d", margin / 1e6, missed);
             else snprintf(lt, sizeof lt, "off");
-            if (was_cal) snprintf(b[6], 32, "measuring");
-            else snprintf(b[6], 32, "vblank/vsync/clock %d/%d/%d", n_how[0], n_how[1], n_how[2]);
+            if (was_cal) snprintf(how, sizeof how, "measuring");
+            else snprintf(how, sizeof how, "vblank/vsync/clock %d/%d/%d", n_how[0], n_how[1], n_how[2]);
             if (conn != SRT_INVALID_SOCK && srt_bstats(conn, &s, 0) != SRT_ERROR)
+                // "end wait": last packet until the frame was known to be whole. "display
+                // wait": decoded until the display loop took it. "in receiver": first packet
+                // until present returned. The last three are average/worst of the second.
                 logf_("%s %3d shown/s | %s | SRT: rtt %.0f ms, lost on WiFi %d, not recovered %d, buffer %d ms"
-                      " | ms avg/max: assemble %s, decode %s, wait %s, show %s, total %s"
+                      " | display wait %s, show %s, in receiver %s ms"
                       " | refresh %.2f ms by %s, present blocked %s, latch %s",
                       on_air ? "LIVE " : "BLACK", shown, rx, s.msRTT, s.pktRcvLossTotal, s.pktRcvDropTotal, s.msRcvBuf,
-                      acc_str(b[0], 32, &a_asm), acc_str(b[1], 32, &a_dec), acc_str(b[2], 32, &a_wait),
-                      acc_str(b[3], 32, &a_show), acc_str(b[4], 32, &a_total), per / 1e6, b[6],
-                      acc_str(b[5], 32, &a_block), lt);
+                      acc_str(b[0], 32, &a_wait), acc_str(b[1], 32, &a_show), acc_str(b[2], 32, &a_total), per / 1e6, how,
+                      acc_str(b[3], 32, &a_block), lt);
             shown = 0;
             last_stats = SDL_GetTicks();
             if (work_max) work_max_prev = work_max; // a second without frames keeps the last
             work_max = 0;
             missed = n_iv = n_how[0] = n_how[1] = n_how[2] = 0;
             prev_ret = 0;
-            a_asm = a_dec = a_wait = a_show = a_total = a_block = (Acc){0};
+            a_wait = a_show = a_total = a_block = (Acc){0};
         }
     }
 }
