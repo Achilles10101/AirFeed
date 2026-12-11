@@ -2,9 +2,9 @@
 
 iPhone as a wireless camera into an ATEM Mini Pro ISO: iPhone over WiFi (SRT) to a Windows laptop, laptop over HDMI to the ATEM. Software only.
 
-**Status: base receiver built; measured latency is about 800 ms, a plan to cut it is in `PLAN.md` and waits for a decision.** The receiver in `receiver/` is the first real piece. The camera side is still undecided and waits for the hardware test results. Decisions and findings are in `CLAUDE.md`.
+**Status: the receiver's own delay has been cut (SRT buffer off, frames finished early, later pick-up before each refresh); in tests on one machine it went from about 131 ms to about 28 ms before the display. The app's share of the roughly 800 ms seen by eye is not measured yet.** Which iPhone app to use is decided by the comparison below. Decisions and findings are in `CLAUDE.md`, the plan in `PLAN.md`.
 
-Nothing has been tested with a real iPhone, the Windows laptop or the ATEM. Each section below says what was verified and where.
+The new receiver has not run on the Windows laptop, with an iPhone or into the ATEM. Each section below says what was verified and where.
 
 ## Mac (done)
 
@@ -74,41 +74,75 @@ Verified by an automated check on a GitHub Windows machine with a synthetic stre
 1. Do the setup in the section above once. It opens UDP port 9000 and writes the iPhone config; the receiver uses the same port.
 2. On https://github.com/Achilles10101/AirFeed/actions/workflows/receiver.yml open the newest run with a green tick and download the artifact `airfeed-receiver-windows` (you must be signed in to GitHub). Unzip it.
 3. With the ATEM display connected and set up as in the section above, double-click `airfeed.exe`. The second display goes black and a console window shows `waiting for the camera`.
-4. Start the stream in Blackmagic Camera. The console prints one status line per second: `LIVE` or `BLACK`, frames shown, frames withheld by the gate, and SRT's own loss counters.
+4. Start the stream in the camera app. The console prints one status line per second, explained below.
 5. Press Q with the video window selected, or close the console, to stop.
 
-Options, from a command prompt: `airfeed.exe -port 9000 -latency 120 -hold 500 -display 2`. `-latency` is the SRT buffer in ms, `-hold` is how long the last good frame stays before black, `-display 0` gives a window instead of full screen.
+Options, from a command prompt, with their defaults: `airfeed.exe -port 9000 -latency 0 -reorder 60 -maxlate 150 -early 1 -hold 500 -display 2 -hz 0 -latch 1`.
+
+- `-latency 0` switches SRT's own buffer off on the laptop, whatever the camera app asks for. A lost packet is then waited for in the receiver for up to `-reorder` ms. `-latency 120` gives the old behaviour: SRT holds every frame for 120 ms, or for what the app asks if that is more.
+- `-maxlate` is how far behind live a frame may be when it arrives in a burst after an outage. Later ones are not shown.
+- `-early 1` finishes a frame on its last packet when the stream marks it, instead of waiting for the next frame. The receiver switches this on by itself only after 48 frames in a row prove the marking, and only for H.264 with one slice per frame.
+- `-hold` is how long the last good frame stays before black.
+- `-display 0` gives a window instead of full screen.
+- `-hz 24` puts the display into exclusive full screen at 24 Hz (whole numbers only). `0` leaves the display mode alone.
+- `-latch 1` picks up the newest frame as late as possible before each refresh. `-latch 0` is the old behaviour.
+- `-dump file.ts` also writes the stream exactly as received, with arrival times in `file.ts.idx`.
+
+### What the console tells you
+
+At start: `display mode: 1920 x 1080 at 60.000 Hz`, `refresh measured: 16.67 ms`, and on Windows `vblank: following the output's refresh`. If the last one says `timing by present and the clock` instead, the late latch is working less exactly; tell me.
+
+When the camera connects: `camera connected; its SRT latency setting is N ms, not used`. N is what the app asked for. A little later, with some apps: `frame ends are marked`. That line means one frame less of waiting.
+
+Every second, one line like this (the numbers here are made up to show the layout):
+
+`LIVE  24 shown/s | passed 240, withheld 0, late 0, losses 0 | frame in 9.1, end wait 0.2, decode 3.0 ms | late avg 4 max 11 ms | sound ahead n/a | SRT: rtt 3 ms, lost on WiFi 0, not recovered 0, buffer 0 ms | display wait 6.0/14.1, show 8.2/9.0, in receiver 27/41 ms | refresh 16.67 ms by vblank/vsync/clock 60/0/0, present blocked 7.9/8.3, latch margin 3.0, missed 0`
+
+- `withheld` counts frames the gate did not show, `late` the ones dropped from a catch-up burst, `losses` how often a packet was given up.
+- `frame in` is the time from a frame's first to its last packet, `end wait` from the last packet until the frame was known to be whole (about one frame period unless frame ends are marked), `decode` the decoding time.
+- `late avg` and `max` say how far behind the stream's best arrival time of the last four seconds the frames came in. It shows WiFi jitter and outages.
+- `in receiver` is the average and worst time from a frame's first packet until it was handed to the display. This is the receiver's whole share of the latency, apart from what Windows and the HDMI output add after it.
+- `display wait` and `show` split the display part. `latch margin` is how long before the refresh the frame is picked up, `missed` how many frames came one refresh too late because of it.
+- `sound ahead` is `n/a` unless the app sends sound. It is the stream's own sound against picture offset.
 
 ### Compare latency: Blackmagic Camera, Larix Broadcaster and Moblin
 
 Same receiver, same clock, one app after the other. This picks the app by measurement. The menu names for Larix and Moblin below are from memory of the apps and their pages and may differ. The free Larix streams 30 minutes, then 30 more with an overlay, then stops.
 
-1. On the laptop open `experiments\clock.html` (from the unzipped repository) in a browser on the main screen. From a command prompt start the receiver as `airfeed.exe -latency 20`. Note the laptop address the test rig printed.
-2. **Blackmagic Camera.** Switch stabilisation off and any LUT off. Start the stream. The receiver console prints `camera connected, SRT buffer N ms`. Note N: 20 means the app asks for no buffer of its own.
+1. On the laptop open `experiments\clock.html` (from the unzipped repository) in a browser on the main screen. Start the receiver by double-clicking `airfeed.exe`. Note the laptop address the test rig printed.
+2. **Blackmagic Camera.** Switch stabilisation off and any LUT off. Start the stream. The receiver console prints `camera connected; its SRT latency setting is N ms, not used`. Note N, and one status line with its `in receiver` numbers.
 3. Point the iPhone at the clock so the second display shows the filmed clock. Press Win+PrtScn three times a few seconds apart (it captures both displays into Pictures\Screenshots). Latency is the clock on the main screen minus the filmed clock on the second display. Stop the stream.
 4. **Larix Broadcaster.** Install it and allow camera, microphone and local network access. Gear icon, Connections, New connection: Name `AirFeed`, URL `srt://<laptop address>:9000`, Mode `Video only`, SRT sender mode `Caller` (also called Push), latency `20`, everything else empty. Save and tick the connection. Gear icon, Video: back camera, 1920 x 1080, 24 fps if offered (note what you chose), bitrate 8000 kbps, keyframe every 1 s, H.264, adaptive bitrate off, stabilisation off if there is such a setting. Press the record button and repeat steps 2 and 3 (note N, three screenshots).
 5. **Moblin.** In the stream's settings: URL `srt://<laptop address>:9000`, SRT latency `20`, adaptive bitrate off, SRT implementation `Official` if the app shows that choice, 1920 x 1080, 24 fps, H.264, 8 Mbit/s. Go live and repeat steps 2 and 3.
 6. Leave the best of the three streaming for 30 minutes and take three more screenshots, to catch delay that grows over time.
 7. Optional, in each app: if it offers 48 or 60 fps, one more screenshot at that rate.
 
-Send back the screenshots and the `SRT buffer` number for each app. None of this has been run; the clock page was only used on the Mac.
+Send back the screenshots, the N and one status line for each app. If you can, also run the best app once with `airfeed.exe -dump app.ts` for a minute and send `app.ts` and `app.ts.idx`: they show whether that app marks frame ends and how it packs its stream. None of this has been run; the clock page was only used on the Mac.
 
 ### Build and check it yourself
 
-On the Mac: `cd receiver && make test`. This builds the receiver and runs `test.sh`, which sends a known clip through real SRT with simulated loss and compares every frame that would be shown with the original. It takes about two minutes. It needs Homebrew `ffmpeg`, `srt` and `sdl3`. The Windows build is made by `.github/workflows/receiver.yml` with MSYS2.
+`cd receiver && make test`. This builds the receiver and the test sender `tssend`, then runs `test.sh`: 41 scenarios, each a known clip sent through real SRT and a relay that drops, delays or cuts packets. Every frame that would be shown is compared with the original, and the delay from sending a frame to showing it is measured. It takes about five minutes. `SCENARIOS=adv ./test.sh` runs only one group (`classic`, `new`, `adv`, `delay`, `loss`, `outage`, `clean`, `sender`). It needs `ffmpeg`, `srt` (for `srt-live-transmit`), `sdl3` and `python3`. The Windows build is made by `.github/workflows/receiver.yml` with MSYS2 and runs the same suite.
 
 ### What is verified
 
-On this Mac and on a GitHub Windows machine (the Windows build itself), with synthetic 720p50 H.264 and HEVC streams over real SRT on one machine: zero damaged frames shown in every run, with a clean link, 5% random loss and 1.5 s outages; the gate reopens after each loss; a clean link shows every frame. The same check reports damaged frames when the gate is switched off, so it can fail. On the Windows machine the bundle also started without the build tools present and showed 1080p50 video in a window through Direct3D 11.
+In a cloud Linux machine, on one machine over real SRT, with synthetic H.264 and HEVC clips and the real Blackmagic capture from October:
 
-Not verified anywhere: the real laptop, full screen on a second display, what arrives at the ATEM over HDMI (colour range, refresh rate), the iPhone app's stream, real WiFi, latency, and running for hours. On the Mac the window was only seen behind another window, not inspected.
+- Zero damaged frames shown in all 41 scenarios: clean link, 2 and 5% random loss, loss in bursts, 1.5 s outages, delay and jitter, both SRT delivery orders, streams built to mislead the early finish, and gaps the SRT sequence numbers do not show. The suite fails when a defence is switched off in a scratch copy (24 to 499 damaged frames, depending on which), so it can fail.
+- Delay from sending a frame to the moment it would be shown, median, 1080p24 at 8 Mbit/s: 131 ms with the old default (`-latency 120`), 28 ms with the new one. A sender asking for 500 ms: 511 ms before, 29 ms now. With frame ends marked (the October capture, as repackaged by ffmpeg): 19 ms against 55 ms without.
+- The display loop with a simulated 60 Hz screen: a frame waits about 8 ms for the screen with `-latch 1`, about 17 ms with `-latch 0`.
+
+On a GitHub Windows machine: the Windows build compiles and the same suite runs against it. Before these changes the bundle also started there without the build tools and showed video in a window through Direct3D 11.
+
+Not verified anywhere: the real laptop, a real screen (vblank timing, the late latch, `-hz`, full screen on a second display), what arrives at the ATEM over HDMI (colour range, refresh rate), any iPhone app sending live, real WiFi, total latency from lens to ATEM, and running for hours. The measurements above are on one machine with near zero network delay, so real WiFi will be worse.
 
 The bundle is 84 files and 126 MB because it carries the whole MSYS2 FFmpeg package.
 
 ### Known limits
 
-- One frame of delay is built in, because a frame is known to be complete only when the next one starts.
+- Unless the stream marks frame ends, one frame of delay is built in, because a frame is then known to be complete only when the next one starts. Whether any of the three apps marks them is not known: the October capture does, but the test rig's ffmpeg repackaged it, so the marks are ffmpeg's.
+- With `-latency 0` a packet resent later than `-reorder` ms is given up, and the picture holds and then goes black until the next keyframe. Raise `-reorder` if `losses` climbs on a good link; each ms is only paid when a packet is actually missing.
 - 8 bit 4:2:0 video only. 10 bit HEVC shows black and a message.
-- Software decoding.
+- Software decoding, H.264 on one thread.
 - Reopening the gate needs a real keyframe (H.264 IDR or HEVC IRAP). A camera app that never sends one after the start would stay black after the first loss.
 - The display is not locked to the camera's clock, so now and then a frame is shown twice or skipped.
+- `-hz` takes whole numbers, so it cannot choose between 23.976 and 24 Hz if the display offers both.

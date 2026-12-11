@@ -42,7 +42,7 @@ Blackmagic's document (read in full this time) defines only: service name, key, 
 
 - **SRT buffer.** If the app asks for no buffer, the 120 ms comes from our own default and `-latency 20` removes 100 ms today. If the app asks for a long buffer, the receiver can still switch its side of the buffer off: in a test here, a sender asking for 500 ms was delivered with a 14 ms median delay. Packets then arrive out of order after a loss, so the receiver needs a short reorder window of its own. Tested on one machine with libsrt as the sender, not with the app.
 - **Waiting for the next frame.** 42 ms at 24 fps. Can go if the app's stream marks where a frame ends, which a direct capture of its stream will show.
-- **Display path.** Unmeasured.
+- **Display path.** Built: the newest frame is picked up shortly before each refresh instead of right after the one before. About 8 ms saved against a simulated 60 Hz screen; unmeasured on a real one.
 - **Seeing inside the app.** The app sends sound with the picture. The receiver can print how far the sound runs ahead of the picture on arrival, which gives a floor for the app's own picture delay without any clock photo.
 
 What stays out of reach is the delay inside the app. Larix's maker says its app holds about 16 frames to line up sound and picture, about 250 ms at 30 fps. If Blackmagic Camera does something similar, at 24 fps that alone could be most of what you saw, and no receiver change would bring it under 333 ms. That is a guess until measured.
@@ -52,7 +52,7 @@ What stays out of reach is the delay inside the app. Larix's maker says its app 
 | Step | What | Who |
 |---|---|---|
 | A | The bake-off above. In each app, if it offers 48 or 60 fps, one extra photo at that rate: if the delay drops, the app's delay is counted in frames. | you, 30 min |
-| B | Receiver: buffer off with a reorder window (if N is above 20), frame finished without waiting, sound-ahead-of-picture and stage times in the status line, then the display path. All checked by `test.sh`. | me |
+| B | Receiver: buffer off with a reorder window, frame finished without waiting, sound-ahead-of-picture and stage times in the status line, late pick-up before each refresh. **Done on 2026-12-11**, checked by `test.sh` on one machine: about 131 ms down to about 28 ms before the display, 19 ms where the stream marks frame ends. Not yet run on the laptop. | me |
 | C | Decide from the numbers. Under 333 ms: done, go on to soak tests. Over, and the excess is inside the app: delay the sound, or write our own app. | you |
 
 A free Apple ID is enough to try our own app on your phone, but as far as I recall the app then has to be reinstalled from Xcode every 7 days, which is a poor fit for live use. The paid account is 99 dollars a year.
