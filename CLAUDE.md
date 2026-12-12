@@ -32,6 +32,8 @@ Software only. No hardware decoders, wireless HDMI kits or docks. The receiver i
 
 Camera candidates in order: Blackmagic Camera app over SRT, then Larix Broadcaster (tunable SRT latency, weaker camera control), then our own iPhone app. Later on 2026-10-03 I asked for the Windows receiver to be started while the hardware tests run: build the base app, then pause and wait for the test results. The camera side is still undecided and nothing is to be built for it until I pick a direction after the latency result.
 
+On 2026-12-12 I asked for a ready-to-run receiver for a MacBook Pro, without technical detail: a Mac can now be the receiver as well as the Windows laptop. It is the same receiver/airfeed.c, packaged by mac/build.sh as a self-contained folder (static FFmpeg with only the H.264 and HEVC decoders, SRT without encryption, SDL3) with a double-click launcher, Start AirFeed.command, that writes the iPhone config, keeps the Mac awake and restarts the receiver if it stops. Apple Silicon only, macOS 12 or later.
+
 FINDINGS SO FAR
 
 Latency budget. The ATEM Mini Pro spec sheet gives an audio delay of up to 8 frames, on the two analog mic inputs only. Because audio comes from the ATEM, that is the whole lens to ATEM budget: 320 ms at 1080p25, 267 ms at 1080p30, 160 ms at 1080p50, 133 ms at 1080p60. Beyond that lip sync needs a delay in front of the ATEM.

@@ -113,3 +113,14 @@ The bundle is 84 files and 126 MB because it carries the whole MSYS2 FFmpeg pack
 - Software decoding.
 - Reopening the gate needs a real keyframe (H.264 IDR or HEVC IRAP). A camera app that never sends one after the start would stay black after the first loss.
 - The display is not locked to the camera's clock, so now and then a frame is shown twice or skipped.
+
+## Mac: the receiver (MacBook Pro or any Apple Silicon Mac)
+
+The same receiver as on Windows, packaged for macOS as one self-contained folder: nothing to install. Needs Apple Silicon (M1 or later) and macOS 12 or later.
+
+1. On https://github.com/Achilles10101/AirFeed/actions/workflows/receiver-mac.yml open the newest run with a green tick and download `AirFeed-mac.zip` (you must be signed in to GitHub). Double-click it to unzip.
+2. Follow `Read me.txt` in the `AirFeed` folder. In short: double-click `Start AirFeed.command` (the first time, allow it under System Settings > Privacy & Security > Open Anyway), AirDrop the `AirFeed for iPhone.xml` it writes to the iPhone and import it in Blackmagic Camera, set the ATEM display to Extended, 1920 x 1080, the ATEM's refresh rate, black wallpaper.
+
+The launcher writes the iPhone config with the Mac's current address and warns when that address has changed, keeps the Mac from sleeping, and starts the receiver again if it ever stops by itself. Extra arguments go to the receiver, from Terminal: `"./Start AirFeed.command" -hold 1000`.
+
+Build it yourself on an Apple Silicon Mac with `cmake`, `ninja` and `pkgconf` from Homebrew: `mac/build.sh`. It compiles FFmpeg (H.264 and HEVC decoders only), SRT (without encryption: the receiver sets no passphrase) and SDL3 from source and links them in statically.
