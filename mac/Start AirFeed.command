@@ -11,6 +11,18 @@ if [ "$(uname -m)" != arm64 ]; then
     echo "This AirFeed build needs a Mac with Apple Silicon (M1 or later)."
     exit 1
 fi
+if [ ! -f ./airfeed ]; then
+    echo "The receiver program \"airfeed\" is not in this folder:"
+    echo "  $PWD"
+    if [ -f ../receiver/airfeed.c ]; then
+        echo "This is the copy inside the source code, which has no program in it."
+    fi
+    echo "Download AirFeed-mac.zip from"
+    echo "  https://github.com/Achilles10101/AirFeed/actions/workflows/receiver-mac.yml"
+    echo "(newest run, Artifacts at the bottom), unzip it and start the"
+    echo "\"Start AirFeed.command\" inside the AirFeed folder it gives you."
+    exit 1
+fi
 
 iface=$(route -n get default 2> /dev/null | awk '/interface:/ {print $2}')
 ip=$(ipconfig getifaddr "$iface" 2> /dev/null)
@@ -74,7 +86,10 @@ echo
 
 caffeinate -dims -w $$ &  # no display or system sleep while this window is open
 while :; do
-    ./airfeed -port $port "$@" && break  # Q or closing the picture ends here
+    ./airfeed -port $port "$@"
+    rc=$?
+    [ $rc = 0 ] && break  # Q or closing the picture ends here
+    [ $rc = 126 ] || [ $rc = 127 ] && break  # cannot run at all: retrying will not help
     echo "The receiver stopped unexpectedly. Starting it again in 2 seconds."
     sleep 2
 done
