@@ -1,0 +1,79 @@
+AirFeed: quick comparison of the three apps
+
+START THE RECEIVER (laptop)
+
+1. Download "airfeed-receiver-windows" from the newest green run at
+   https://github.com/Achilles10101/AirFeed/actions/workflows/receiver.yml
+   and unzip it.
+2. HDMI to the ATEM connected, laptop on Ethernet.
+3. Double-click airfeed.exe.
+   The ATEM display goes black, the console says "waiting for the camera".
+4. Laptop address: run "ipconfig" in a command prompt, take the IPv4 address
+   of the Ethernet adapter.
+5. Stop: press Q with the video window selected, or close the console.
+
+Stream URL for every app:   srt://<laptop address>:9000
+
+
+VALUES ON THE PHONE
+
+Blackmagic Camera
+   Stabilisation      off
+   LUT                off
+   Frame rate         24
+   Stream             the AirFeed config already imported, Streaming High
+
+Larix Broadcaster
+   URL                srt://<laptop address>:9000
+   SRT mode           Caller (Push)
+   Mode               Video only
+   SRT latency        20
+   Resolution         1920 x 1080
+   Frame rate         24 (or the nearest offered)
+   Bitrate            8000 kbps
+   Keyframe           every 1 s
+   Codec              H.264
+   Adaptive bitrate   off
+   Stabilisation      off
+
+Moblin
+   URL                srt://<laptop address>:9000
+   SRT latency        20
+   SRT implementation Official (if offered)
+   Resolution         1920 x 1080
+   Frame rate         24
+   Bitrate            8 Mbit/s
+   Codec              H.264
+   Adaptive bitrate   off
+
+
+COMPARE
+
+One app at a time: start its stream, wave a hand in front of the lens and
+watch the ATEM display. Stop it, start the next. Keep the one with the least
+delay.
+
+Only one app can be connected at a time. A second one is turned away while
+the first is live.
+
+
+IF THE PICTURE DROPS OUT DURING USE
+
+The console prints one line per second starting with LIVE or BLACK.
+If "losses" in that line keeps climbing and the picture goes black now and
+then, start the receiver from a command prompt with a longer wait for resent
+packets:
+
+   airfeed.exe -reorder 150
+
+If that is not enough, the old behaviour (steadier, about 100 ms slower):
+
+   airfeed.exe -latency 120
+
+
+NOT TESTED
+
+This receiver has not run on the laptop, with an iPhone or into the ATEM.
+It was tested on a cloud Linux machine and a GitHub Windows machine only.
+The Larix and Moblin menu names may differ slightly. Free Larix stops after
+30 minutes, plus 30 more with an overlay.
