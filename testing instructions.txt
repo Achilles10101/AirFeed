@@ -1,107 +1,79 @@
-AirFeed: testing instructions for the phone
-Written 2026-12-12.
+AirFeed: quick comparison of the three apps
 
-Nothing needs to be built for the phone yet. The next step is settings and a
-measured comparison of three apps, about 30 minutes.
+START THE RECEIVER (laptop)
 
-
-WHY
-
-The receiver no longer adds its own buffer, so what remains of the roughly
-800 ms sits mostly inside the phone app (camera pipeline, encoder, any frames
-it holds back) plus WiFi. No source gives a measured delay for any of these
-apps, so only a test through the new receiver can rank them.
-
-
-ON THE LAPTOP, ONCE
-
-1. Download the newest "airfeed-receiver-windows" bundle from
+1. Download "airfeed-receiver-windows" from the newest green run at
    https://github.com/Achilles10101/AirFeed/actions/workflows/receiver.yml
-   (newest run with a green tick, signed in to GitHub) and unzip it.
-2. Open experiments\clock.html in a browser on the main screen.
-3. Double-click airfeed.exe. The second display (the one feeding the ATEM)
-   goes black and the console shows "waiting for the camera".
-4. Note the laptop's address. The stream URL on the phone is
-   srt://<laptop address>:9000
+   and unzip it.
+2. HDMI to the ATEM connected, laptop on Ethernet.
+3. Double-click airfeed.exe.
+   The ATEM display goes black, the console says "waiting for the camera".
+4. Laptop address: run "ipconfig" in a command prompt, take the IPv4 address
+   of the Ethernet adapter.
+5. Stop: press Q with the video window selected, or close the console.
+
+Stream URL for every app:   srt://<laptop address>:9000
 
 
-ON THE PHONE, ONE APP AFTER THE OTHER
+VALUES ON THE PHONE
 
-1. Blackmagic Camera
-   - Stabilisation off, any LUT off.
-   - Keep the frame rate you use with the ATEM.
-   - Start the stream with the config you already imported.
+Blackmagic Camera
+   Stabilisation      off
+   LUT                off
+   Frame rate         24
+   Stream             the AirFeed config already imported, Streaming High
 
-2. Larix Broadcaster
-   - Add a connection to srt://<laptop address>:9000
-   - Caller mode, video only, SRT latency 20.
-   - 1080p, 24 fps if offered, 8000 kbps, a keyframe every second, H.264.
-   - Adaptive bitrate off, stabilisation off.
+Larix Broadcaster
+   URL                srt://<laptop address>:9000
+   SRT mode           Caller (Push)
+   Mode               Video only
+   SRT latency        20
+   Resolution         1920 x 1080
+   Frame rate         24 (or the nearest offered)
+   Bitrate            8000 kbps
+   Keyframe           every 1 s
+   Codec              H.264
+   Adaptive bitrate   off
+   Stabilisation      off
 
-3. Moblin
-   - Same URL.
-   - SRT latency 20, adaptive bitrate off.
-   - The official SRT implementation, if the app offers that choice.
-   - 1080p, 24 fps, H.264, 8 Mbit/s.
-
-
-FOR EACH APP
-
-1. Start the stream. The receiver console prints
-   "camera connected; its SRT latency setting is N ms, not used". Note N.
-2. Point the phone at the clock on the laptop's main screen, so the second
-   display shows the filmed clock.
-3. Press Win+PrtScn three times, a few seconds apart. It captures both
-   displays into Pictures\Screenshots.
-   The delay is the clock on the main screen minus the filmed clock.
-4. Copy one status line from the console (the line that starts with LIVE).
-5. Stop the stream.
-
-Then leave the best app streaming for 30 minutes and take three more
-screenshots, to catch delay that grows over time.
-
-Optional: run the best app once more with
-   airfeed.exe -dump app.ts
-for a minute and keep app.ts and app.ts.idx. They show how that app packs
-its stream.
-
-Optional: run once with
-   airfeed.exe -hz 24
-and note what the "display mode" line and the "latch" part of the status
-line say.
+Moblin
+   URL                srt://<laptop address>:9000
+   SRT latency        20
+   SRT implementation Official (if offered)
+   Resolution         1920 x 1080
+   Frame rate         24
+   Bitrate            8 Mbit/s
+   Codec              H.264
+   Adaptive bitrate   off
 
 
-WHAT TO SEND BACK
+COMPARE
 
-For each app: the three screenshots, the number N, and one status line.
-For the best app: the three screenshots after 30 minutes, and the dump files
-if you made them.
+One app at a time: start its stream, wave a hand in front of the lens and
+watch the ATEM display. Stop it, start the next. Keep the one with the least
+delay.
 
-
-WHAT IS NOT CERTAIN
-
-- The menu names for Larix and Moblin are from their pages, not from running
-  the apps, so they may differ slightly.
-- The free Larix stops after 30 minutes plus 30 more with an overlay. That is
-  enough for the test but not for a show.
-- Apps that send sound make the receiver print how far the sound runs ahead
-  of the picture ("sound ahead" in the status line), which hints at how long
-  the app holds video back. The Larix setup above is video only, so it will
-  not show this.
-- None of this has been run on the laptop, with an iPhone or into the ATEM.
-  The receiver was tested on a cloud Linux machine and on a GitHub Windows
-  machine only.
+Only one app can be connected at a time. A second one is turned away while
+the first is live.
 
 
-WHAT THE RESULT DECIDES
+IF THE PICTURE DROPS OUT DURING USE
 
-The budget at 1080p24 is 333 ms from lens to ATEM.
+The console prints one line per second starting with LIVE or BLACK.
+If "losses" in that line keeps climbing and the picture goes black now and
+then, start the receiver from a command prompt with a longer wait for resent
+packets:
 
-- If the best app lands under 333 ms, the phone side is done and the
-  remaining work is soak testing.
-- If all three are over, and the excess is inside the app, there are two
-  options: delay the sound in front of the ATEM, or write our own iPhone
-  app, which needs Xcode and an Apple account.
+   airfeed.exe -reorder 150
 
-More detail on every number in the console is in README.md under
-"What the console tells you".
+If that is not enough, the old behaviour (steadier, about 100 ms slower):
+
+   airfeed.exe -latency 120
+
+
+NOT TESTED
+
+This receiver has not run on the laptop, with an iPhone or into the ATEM.
+It was tested on a cloud Linux machine and a GitHub Windows machine only.
+The Larix and Moblin menu names may differ slightly. Free Larix stops after
+30 minutes, plus 30 more with an overlay.
