@@ -21,6 +21,7 @@ jobs:
           command -v cmake || brew install cmake
 
       - name: Build
+        id: build
         run: mac/build.sh
 
       - name: Self-contained
@@ -36,11 +37,13 @@ jobs:
       - name: Receiver test suite (safety gate and latency)
         working-directory: receiver
         run: |
+          set -o pipefail
           AIRFEED=../mac/dist/AirFeed/airfeed ./test.sh 2>&1 | tee test.out || fail=1
           echo "::notice::$(grep -v Terminated test.out | tr '\n' '~' | sed 's/~/%0A/g')"
           exit ${fail:-0}
 
       - name: Launcher shows video, writes the config and restarts a crashed receiver
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           unzip -q mac/dist/AirFeed-mac.zip -d unpacked
           cd unpacked/AirFeed
@@ -67,7 +70,9 @@ jobs:
           [ "$(grep -c 'camera connected' launcher.log)" -ge 2 ] || { echo "::error::did not receive twice"; exit 1; }
           [ "$(grep -Ec 'LIVE +[1-9][0-9]* shown/s' launcher.log)" -ge 6 ] || { echo "::error::no video was shown"; exit 1; }
 
+      # Published even when a test failed, so the bundle can still be tried by hand.
       - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         with:
           path: mac/dist/AirFeed-mac.zip
           archive: false

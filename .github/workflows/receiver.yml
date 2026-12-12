@@ -38,6 +38,7 @@ jobs:
 
       - name: Receiver test suite (safety gate and latency)
         run: |
+          set -o pipefail
           PYTHON=python ./test.sh 2>&1 | tee test.out || fail=1
           echo "::notice::$(grep -v Terminated test.out | tr '\n' '~' | sed 's/~/%0A/g')"
           exit ${fail:-0}
