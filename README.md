@@ -150,3 +150,16 @@ The bundle is 84 files and 126 MB because it carries the whole MSYS2 FFmpeg pack
 - Reopening the gate needs a real keyframe (H.264 IDR or HEVC IRAP). A camera app that never sends one after the start would stay black after the first loss.
 - The display is not locked to the camera's clock, so now and then a frame is shown twice or skipped.
 - `-hz` takes whole numbers, so it cannot choose between 23.976 and 24 Hz if the display offers both.
+
+## Mac: the receiver (MacBook Pro or any Apple Silicon Mac)
+
+The same receiver as on Windows, packaged for macOS as one self-contained folder: nothing to install. Needs Apple Silicon (M1 or later) and macOS 12 or later.
+
+1. On https://github.com/Achilles10101/AirFeed/actions/workflows/receiver-mac.yml open the newest run with a green tick and download `AirFeed-mac.zip` (you must be signed in to GitHub). Double-click it to unzip.
+2. Follow `Read me.txt` in the `AirFeed` folder. In short: double-click `Start AirFeed.command` (the first time, allow it under System Settings > Privacy & Security > Open Anyway), AirDrop the `AirFeed for iPhone.xml` it writes to the iPhone and import it in Blackmagic Camera, set the ATEM display to Extended, 1920 x 1080, the ATEM's refresh rate, black wallpaper.
+
+The launcher writes the iPhone config with the Mac's current address and warns when that address has changed, keeps the Mac from sleeping, and starts the receiver again if it ever stops by itself. Extra arguments go to the receiver, from Terminal: `"./Start AirFeed.command" -hold 1000`.
+
+Build it yourself on an Apple Silicon Mac with `cmake`, `ninja` and `pkgconf` from Homebrew: `mac/build.sh`. It compiles FFmpeg (H.264 and HEVC decoders only), SRT (without encryption: the receiver sets no passphrase) and SDL3 from source and links them in statically.
+
+What is verified, on a GitHub Apple Silicon machine (macOS 15) only: the build needs nothing outside macOS (2.3 MB zip); the safety gate check passes on the bundled receiver (zero damaged frames, H.264 and HEVC, clean, 5% loss and outages); the launcher writes a valid iPhone config with the machine's address, shows a synthetic 1080p50 stream in a window through Metal, and restarts the receiver after it is killed. That machine's virtual display refreshed only 10 to 17 times a second, so whether a real Mac shows every frame smoothly is not known. Not verified anywhere: a real Mac, macOS 12 to 14, opening the downloaded zip past Gatekeeper, full screen on a second display, whether the menu bar or Dock can appear over the picture, the HDMI output into the ATEM (colour range, refresh rate, macOS colour management), the iPhone app, and long runs.

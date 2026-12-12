@@ -8,3 +8,5 @@ receiver/dist/
 .claude/worktrees/
 receiver/tssend
 receiver/tssend.exe
+mac/build/
+mac/dist/

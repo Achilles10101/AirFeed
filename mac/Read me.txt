@@ -1,0 +1,63 @@
+AirFeed receiver for Mac
+========================
+
+Shows the iPhone's Blackmagic Camera stream on the Mac's HDMI output, for an ATEM input.
+A picture is shown only if it arrived complete. After a WiFi dropout the last good
+picture stays for half a second, then the output goes black until the camera's next
+full picture arrives. Damaged frames are never shown.
+
+Needs: a Mac with Apple Silicon (M1 or later) and macOS 12 or later.
+
+
+ONCE
+----
+
+1. Move this AirFeed folder somewhere permanent, for example Documents.
+
+2. Double-click "Start AirFeed.command".
+   The first time, macOS refuses because the file is not from the App Store. Click Done,
+   open System Settings > Privacy & Security, scroll down, click "Open Anyway" next to
+   "Start AirFeed.command", and confirm. On macOS 14 or older, right-click the file and
+   choose Open instead. If macOS asks whether to allow incoming network connections or
+   access to devices on your local network, click Allow.
+   A Terminal window opens. Close it again for now.
+
+3. The folder now has "AirFeed for iPhone.xml". AirDrop it to the iPhone and save it in
+   Files. In Blackmagic Camera (3.2 or later), import it as a custom streaming service.
+   Choose service "AirFeed MacBook" and quality "Streaming High".
+   Recording settings in the app: 1080p, frame rate equal to the ATEM's video standard,
+   codec H.264, Rec.709. Not 4K, Apple Log or HDR.
+
+4. Mac settings:
+   - System Settings > Displays, with the HDMI cable to the ATEM plugged in:
+     the ATEM display is an Extended display (not Mirror), the MacBook's own screen stays
+     the Main display, resolution 1920 x 1080, refresh rate equal to the ATEM's video
+     standard (50 Hz for 1080p50, 60 or 59.94 Hz for 1080p60 or 59.94), HDR off.
+   - System Settings > Wallpaper: give the ATEM display plain black (Colors > Black),
+     so the ATEM sees black, not your desktop, before AirFeed starts.
+   - Turn on Do Not Disturb, plug in the power adapter, and keep the lid open.
+   - Best: an Ethernet cable from the Mac to the router, so only the iPhone is on WiFi.
+
+
+EVERY TIME
+----------
+
+1. Double-click "Start AirFeed.command". The ATEM display goes black and the Terminal
+   window says "waiting for the camera".
+2. Start streaming in Blackmagic Camera. The Terminal shows one line per second:
+   LIVE when the picture is coming through.
+3. Only now put that ATEM input on air.
+4. To stop: press Q on the AirFeed picture, or close the Terminal window.
+
+If the Terminal says the Mac's address has changed, send the new "AirFeed for iPhone.xml"
+to the iPhone and import it again. Reserving the Mac's address in your router stops this.
+
+
+IF THE IPHONE CANNOT CONNECT
+----------------------------
+
+- The iPhone must be on the same network as the Mac (not a guest network, not mobile data).
+- iPhone: Settings > Privacy & Security > Local Network: Blackmagic Camera on.
+- Mac: System Settings > Privacy & Security > Local Network: Terminal on, if listed.
+- Mac: System Settings > Network > Firewall: if it is on, allow "airfeed".
+- The address in the Blackmagic app must be the one the Terminal window shows.
