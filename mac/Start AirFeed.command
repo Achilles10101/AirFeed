@@ -17,10 +17,8 @@ if [ ! -f ./airfeed ]; then
     if [ -f ../receiver/airfeed.c ]; then
         echo "This is the copy inside the source code, which has no program in it."
     fi
-    echo "Download AirFeed-mac.zip from"
-    echo "  https://github.com/Achilles10101/AirFeed/actions/workflows/receiver-mac.yml"
-    echo "(newest run, Artifacts at the bottom), unzip it and start the"
-    echo "\"Start AirFeed.command\" inside the AirFeed folder it gives you."
+    echo "Download https://github.com/Achilles10101/AirFeed/releases/download/mac-latest/AirFeed-mac.zip"
+    echo "unzip it and start the \"Start AirFeed.command\" inside the AirFeed folder it gives you."
     exit 1
 fi
 

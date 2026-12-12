@@ -1,17 +1,22 @@
 # Builds the self-contained Mac receiver with mac/build.sh on an Apple Silicon runner,
 # checks that it needs nothing outside macOS, runs the receiver test suite (receiver/test.sh:
 # safety gate and latency) on it, checks that "Start AirFeed.command" shows video, writes the iPhone config and
-# restarts a crashed receiver, then publishes AirFeed-mac.zip as an artifact.
+# restarts a crashed receiver, then publishes AirFeed-mac.zip as an artifact. On main and
+# latency-refactor it also replaces the public release "mac-latest", whose zip is at
+# https://github.com/Achilles10101/AirFeed/releases/download/mac-latest/AirFeed-mac.zip
 # Not checked here: Gatekeeper on a downloaded copy, a second display, the HDMI output.
 name: Mac receiver
 on:
   push:
     paths: ['receiver/**', 'mac/**', '.github/workflows/receiver-mac.yml']
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: macos-15
     timeout-minutes: 30
+    permissions:
+      contents: write  # for the release
     steps:
       - uses: actions/checkout@v4
 
@@ -25,6 +30,7 @@ jobs:
         run: mac/build.sh
 
       - name: Self-contained
+        id: alone
         run: |
           bin=mac/dist/AirFeed/airfeed
           otool -L $bin
@@ -35,6 +41,7 @@ jobs:
           echo "::notice::zip $(du -k mac/dist/AirFeed-mac.zip | cut -f1) KB"
 
       - name: Receiver test suite (safety gate and latency)
+        id: suite
         working-directory: receiver
         run: |
           set -o pipefail
@@ -43,6 +50,7 @@ jobs:
           exit ${fail:-0}
 
       - name: Launcher shows video, writes the config and restarts a crashed receiver
+        id: launcher
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           unzip -q mac/dist/AirFeed-mac.zip -d unpacked
@@ -76,3 +84,29 @@ jobs:
         with:
           path: mac/dist/AirFeed-mac.zip
           archive: false
+
+      # The bundle goes out when it builds, needs nothing outside macOS and the launcher
+      # works. The test suite's result is stated in the release notes, not hidden.
+      - name: Public release mac-latest
+        if: ${{ !cancelled() && steps.alone.outcome == 'success' && steps.launcher.outcome == 'success' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/latency-refactor') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SUITE: ${{ steps.suite.outcome }}
+        run: |
+          {
+            echo "AirFeed receiver for Mac (Apple Silicon, macOS 12 or later), built from \`${GITHUB_REF_NAME}\` at ${GITHUB_SHA:0:7}."
+            echo
+            echo "Download **AirFeed-mac.zip**, unzip it and follow *Read me.txt* in the AirFeed folder."
+            echo
+            if [ "$SUITE" = success ]; then
+              echo "Receiver test suite on GitHub's virtual Mac: every scenario passed, no damaged frame."
+            else
+              echo "Receiver test suite on GitHub's virtual Mac: **some scenarios failed** ($SUITE). See the run for which; until now these were timing checks, with no damaged frame shown."
+            fi
+            echo
+            echo "Not tested on a real Mac, an iPhone or the ATEM. Run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          } > notes.md
+          gh release delete mac-latest --cleanup-tag --yes 2>/dev/null || true
+          gh release create mac-latest mac/dist/AirFeed-mac.zip --target "$GITHUB_SHA" \
+            --title "AirFeed for Mac (latest build)" --notes-file notes.md --latest
+          echo "::notice::published ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/mac-latest/AirFeed-mac.zip"
