@@ -1,0 +1,74 @@
+# Builds the self-contained Mac receiver with mac/build.sh on an Apple Silicon runner,
+# checks that it needs nothing outside macOS, runs the safety gate check (receiver/test.sh)
+# on it, checks that "Start AirFeed.command" shows video, writes the iPhone config and
+# restarts a crashed receiver, then publishes AirFeed-mac.zip as an artifact.
+# Not checked here: Gatekeeper on a downloaded copy, a second display, the HDMI output.
+name: Mac receiver
+on:
+  push:
+    paths: ['receiver/**', 'mac/**', '.github/workflows/receiver-mac.yml']
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Tools (the bundle itself uses none of the Homebrew libraries)
+        run: |
+          brew install ninja pkgconf ffmpeg srt
+          command -v cmake || brew install cmake
+
+      - name: Build
+        run: mac/build.sh
+
+      - name: Self-contained
+        run: |
+          bin=mac/dist/AirFeed/airfeed
+          otool -L $bin
+          otool -l $bin | grep -A4 LC_BUILD_VERSION
+          if otool -L $bin | tail -n +2 | grep -vE '^\s+(/usr/lib/|/System/Library/)'; then
+            echo "::error::the receiver links a library that is not part of macOS"; exit 1
+          fi
+          echo "::notice::zip $(du -k mac/dist/AirFeed-mac.zip | cut -f1) KB"
+
+      - name: Safety gate check
+        working-directory: receiver
+        run: |
+          cp ../mac/dist/AirFeed/airfeed airfeed
+          ./test.sh 2>&1 | tee test.out || fail=1
+          echo "::notice::$(grep -v Terminated test.out | tr '\n' '~' | sed 's/~/%0A/g')"
+          exit ${fail:-0}
+
+      - name: Launcher shows video, writes the config and restarts a crashed receiver
+        run: |
+          unzip -q mac/dist/AirFeed-mac.zip -d unpacked
+          cd unpacked/AirFeed
+          send() {
+            srt-live-transmit -q udp://:9100 srt://127.0.0.1:9000 & tx=$!
+            sleep 1
+            ffmpeg -v error -re -f lavfi -i testsrc2=s=1920x1080:r=50 -t 6 -c:v libx264 -preset veryfast \
+              -tune zerolatency -b:v 8M -g 50 -pix_fmt yuv420p -f mpegts "udp://127.0.0.1:9100?pkt_size=1316"
+            sleep 1
+            kill $tx || true
+          }
+          ./"Start AirFeed.command" > launcher.log 2>&1 & launcher=$!
+          sleep 5
+          send
+          pkill -9 -x airfeed  # a crash
+          sleep 5
+          send
+          kill $launcher; pkill -x airfeed || true; pkill -x caffeinate || true
+          cat launcher.log
+          echo "::notice::$(tr '\n' '~' < launcher.log | sed 's/~/%0A/g')"
+          xmllint --noout "AirFeed for iPhone.xml"
+          grep -q '<url>srt://[0-9.]*:9000</url>' "AirFeed for iPhone.xml" || { echo "::error::no address in the config"; exit 1; }
+          grep -q 'Starting it again' launcher.log || { echo "::error::no restart after the crash"; exit 1; }
+          [ "$(grep -c 'camera connected' launcher.log)" -ge 2 ] || { echo "::error::did not receive twice"; exit 1; }
+          [ "$(grep -Ec 'LIVE +[1-9][0-9]* shown/s' launcher.log)" -ge 6 ] || { echo "::error::no video was shown"; exit 1; }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          path: mac/dist/AirFeed-mac.zip
+          archive: false

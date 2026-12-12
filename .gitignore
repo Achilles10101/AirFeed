@@ -5,3 +5,5 @@ windows/airfeed-windows.xml
 receiver/airfeed
 receiver/airfeed.exe
 receiver/dist/
+mac/build/
+mac/dist/
