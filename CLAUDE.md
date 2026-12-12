@@ -72,6 +72,8 @@ Where the 800 ms goes is only partly known. Known: the SRT buffer (120 ms or wha
 
 Research for the plan (2026-12-11, sources read, nothing run). Apple's WWDC21 session 10158 describes a VideoToolbox low-latency mode for H.264, one frame in and one frame out, enabled with kVTVideoEncoderSpecification_EnableLowLatencyRateControl; whether it covers HEVC was not confirmed. Apple's documentation says the lowLatency stabilisation mode adds no delay and reduces the field of view, and that cinematic stabilisation adds much more delay than standard. Moblin is MIT licensed; its source shows its own SRT implementation as the default and adaptive bitrate on by default; its default SRT latency was not found. Blackmagic publishes no input-to-output delay for the ATEM Mini. Reports describe rhythmic WiFi latency spikes on Apple devices from AirDrop's radio link (AWDL), with router channel 149 (US) or 44 (EU) on 5 GHz named as a workaround.
 
+First app comparison, reported by me on 2026-12-12, judged by eye through the Mac receiver (no clock screenshots, no numbers yet). The Mac receiver works on my MacBook Pro. Larix Broadcaster: little latency and good camera control, but the free version puts a watermark on the stream, removed only by the paid version. Moblin: more latency, and poor encoding with visible artifacts. Blackmagic Camera: not tested yet. The safety gate only catches damage in transmission, so artifacts that are in the encoded picture itself pass it; Moblin's adaptive bitrate, on by default, is a likely cause (not checked). Larix's price was read on 2026-12-11 as 9.99 dollars a month or 119 a year, not checked since.
+
 Cloud sessions. The receiver work of 2026-12-11 was done in a Claude Code cloud session on Linux, not on the Mac. A cloud environment named airfeed holds a setup script that installs libsrt, the FFmpeg libraries and SDL3 3.2.26 (built from source, no real video output) and builds receiver/airfeed and tssend, so receiver/test.sh runs there at once.
 
 This Mac. Homebrew ffmpeg has no SRT support; the small srt package is installed and provides srt-live-transmit. Xcode is not installed, only the Command Line Tools, so no iPhone builds are possible yet. Git has no user name or email configured.
@@ -112,7 +114,7 @@ Not verified anywhere: the new receiver on the real laptop, the vblank thread, t
 
 ASSUMPTIONS DISPROVEN
 
-None yet.
+Larix Broadcaster lacks manual camera control (read from its pages on 2026-12-11, no manual ISO, shutter or focus found): on 2026-12-12 I found its camera control good in use.
 
 OPEN QUESTIONS
 

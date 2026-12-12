@@ -119,6 +119,8 @@ Same receiver, same clock, one app after the other. This picks the app by measur
 
 Send back the screenshots, the N and one status line for each app. If you can, also run the best app once with `airfeed.exe -dump app.ts` for a minute and send `app.ts` and `app.ts.idx`: they show whether that app marks frame ends and how it packs its stream. None of this has been run; the clock page was only used on the Mac.
 
+**On the Mac receiver** the same steps work with these changes: open `experiments/clock.html` in a browser on the MacBook's own screen, start `Start AirFeed.command` instead of `airfeed.exe`, use the address it prints, and take screenshots with Cmd+Shift+3 (it saves one picture per display on the Desktop; keep each pair together). For a dump, start it from Terminal in the AirFeed folder: `"./Start AirFeed.command" -dump app.ts`.
+
 ### Build and check it yourself
 
 `cd receiver && make test`. This builds the receiver and the test sender `tssend`, then runs `test.sh`: 50 scenarios, each a known clip sent through real SRT and a relay that drops, delays or cuts packets. Every frame that would be shown is compared with the original, and the delay from sending a frame to showing it is measured. It takes about six minutes. `SCENARIOS=adv ./test.sh` runs only one group (`classic`, `new`, `adv`, `delay`, `loss`, `outage`, `clean`, `sender`). It needs `ffmpeg`, `srt` (for `srt-live-transmit`), `sdl3` and `python3`. The Windows build is made by `.github/workflows/receiver.yml` with MSYS2 and runs the same suite.
